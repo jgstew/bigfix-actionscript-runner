@@ -5,7 +5,7 @@ Guidance for AI coding agents working in this repo. Human-facing docs are
 
 ## What this is
 
-A Python (>=3.11) CLI and library that runs the ActionScript of a BigFix
+A Python (>=3.11.5) CLI and library that runs the ActionScript of a BigFix
 `.bes` file (or a plain ActionScript file) the way a BigFix client would,
 without a BigFix server: client relevance substitution is real (`qna`, via
 [bigfix-remote-client-relevance](https://github.com/jgstew/bigfix-remote-client-relevance)),
