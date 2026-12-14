@@ -7,10 +7,14 @@ the action so its changes can be measured.
 
 - **Real relevance substitution:** every `{expression}` is evaluated by `qna`
   through [bigfix-remote-client-relevance](https://github.com/jgstew/bigfix-remote-client-relevance),
-  on the machine the action runs on.
+  on the machine the action runs on. That is the installed BES Client's
+  `qna` when there is one. Without one, a local run downloads `qna` 11.0
+  (once: it is cached), so it works in a container, a CI job or a fresh VM
+  with nothing installed.
 - **Runs on the target:** with `--ssh USER@HOST`, the sandbox, the file
   commands, the commands and the relevance all happen on that machine
-  (macOS, Linux or Windows). Nothing has to be set up there beyond SSH and `qna`.
+  (macOS, Linux or Windows). Nothing has to be set up there beyond SSH and `qna`
+  (or `--qna-version 11.0` to download one there).
 - **Only where it is relevant:** like a client, the action runs only when
   every one of the item's relevance clauses is True on the target;
   `--force` runs it anyway (handy for running it again while testing).
@@ -68,6 +72,9 @@ bigfix-actionscript-runner task.bes
 bigfix-actionscript-runner task.bes --ssh admin@mac-test --become
 # really run it on a Windows test machine; only the client folders are sandboxed
 bigfix-actionscript-runner task.bes --ssh admin@win-test --execute
+# dry run in a Linux container with no BES Client: qna 11.0 is downloaded (and cached)
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/astral-sh/uv:python3.13-bookworm-slim \
+  uvx bigfix-actionscript-runner task.bes
 # really run it in the real client's folders for the site "My Site"
 bigfix-actionscript-runner task.bes --ssh admin@linux-test --become --execute --no-sandbox --site "My Site"
 ```
@@ -116,6 +123,18 @@ Completed
 | `--sandbox DIR` | Sandbox folder on the target (default: a new temporary folder there, kept afterwards). |
 | `--json` | A JSON report instead of the text trace. |
 | `--timeout S` | Seconds per relevance evaluation (default 60). |
+| `--qna-version SPEC` | Download and use this `qna`, a stream (`11.0`) or an exact version (`11.0.7.61`), even where one is installed; also over `--ssh`. Default: the installed `qna`, else (for a local run) a downloaded 11.0. |
+| `--no-qna-download` | Use only an installed `qna`; never download one. |
+
+`qna` downloads are bigfix-remote-client-relevance's, checksum-verified and
+cached in its cache folder. The release index is looked up at most once a
+day, a cached download is used without going back to the network, and with
+no network the newest cached build of the version asked for is used.
+The build is picked for this machine's distribution (from `/etc/os-release`)
+and architecture. On arm64, qna 11.0.7 is built only for Debian 13 and
+Ubuntu 24, so an arm64 container on an older distribution (Debian 12, say)
+has no qna 11.0.7 that runs: use a newer image, or an amd64 one
+(`docker run --platform linux/amd64 ...`).
 
 Exit codes: `0` the action completed (or ran `exit`), `1` it failed (the
 message names the line), `2` usage, load or connection error, `3` preflight
@@ -168,6 +187,12 @@ Everything an action does goes over one SSH connection to the target:
   arguments to the program as one command line, like a client does.
   A Windows target is recognized by `uname -s` failing, or answering
   `MSYS_NT`/`MINGW`/`CYGWIN` (Git for Windows puts `uname` on PATH).
+  A file is written in chunks of at most 64 KiB of stdin.
+- **Timeouts:** every file operation has one, so a stuck operation fails,
+  naming the line, instead of hanging the run: 2 minutes, plus time for the
+  data when writing or putting a file, and an hour for operations that grow
+  with a file's size (hashing, copying, moving, reading, deleting a folder). `--timeout` covers relevance; a command is timed out
+  only by its action's own `override ... timeout_seconds=`, as on a client.
 - **Relevance** is evaluated by `qna` on the target through
   bigfix-remote-client-relevance; client folders point into the target's
   sandbox, so relevance sees what the action wrote.

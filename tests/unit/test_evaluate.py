@@ -1,16 +1,24 @@
 """Relevance evaluation through bigfix-remote-client-relevance (local or SSH)."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
+from bigfix_remote_client_relevance import ResolvedQna, Target
 
-from bigfix_actionscript_runner.evaluate import QnaEvaluator, make_target
+from bigfix_actionscript_runner.evaluate import (
+    DEFAULT_QNA_VERSION,
+    CachedQnaResolver,
+    QnaEvaluator,
+    local_platform,
+    make_target,
+)
 from bigfix_actionscript_runner.substitution import SubstitutionError
 
 
 def test_local_target():
-    t = make_target()
-    assert (t.kind, t.name) == ("local", "local")
+    t = make_target(find_qna=lambda: "/usr/local/bin/qna")
+    assert (t.kind, t.name, t.qna_version) == ("local", "local", None)
 
 
 def test_ssh_target_splits_user_and_host():
@@ -102,3 +110,222 @@ def test_a_transport_error_without_details_mentions_the_timeout():
     )
     with pytest.raises(SubstitutionError, match="7 s.*--timeout"):
         ev('descendants of folder "/"')
+
+
+# --- qna: the installed one, else a downloaded 11.0 (issue #28) --------------
+
+
+def test_local_target_without_installed_qna_downloads_the_default_version():
+    t = make_target(find_qna=lambda: None)
+    assert t.qna_version == DEFAULT_QNA_VERSION == "11.0"
+
+
+def test_local_target_with_installed_qna_uses_it():
+    """An installed qna matches the real client on this machine, so it wins."""
+    t = make_target(find_qna=lambda: "/opt/BESClient/bin/qna")
+    assert t.qna_version is None
+
+
+def test_no_download_keeps_to_the_installed_qna():
+    assert make_target(qna_download=False, find_qna=lambda: None).qna_version is None
+
+
+def test_an_explicit_qna_version_wins_over_an_installed_qna():
+    def installed():
+        raise AssertionError("no need to look for an installed qna")
+
+    assert make_target(qna_version="11.0.7.61", find_qna=installed).qna_version == "11.0.7.61"
+
+
+def test_ssh_target_passes_an_explicit_qna_version_through():
+    assert make_target(ssh="u@h", qna_version="11.0").qna_version == "11.0"
+    # an SSH target's installed qna can't be seen from here, so no default
+    assert make_target(ssh="u@h", find_qna=lambda: None).qna_version is None
+
+
+def test_evaluator_gives_a_caching_resolver_only_when_downloading():
+    calls = []
+    QnaEvaluator(Target(kind="local", name="local"), api=fake_api(["1"], calls=calls))("a")
+    assert "resolver" not in calls[0][2]
+    target = Target(kind="local", name="local", qna_version="11.0")
+    ev = QnaEvaluator(target, api=fake_api(["1"], calls=calls))
+    ev("b")
+    ev("c")
+    assert isinstance(calls[1][2]["resolver"], CachedQnaResolver)
+    # one resolver for the whole run, so its memo spans every expression
+    assert calls[1][2]["resolver"] is calls[2][2]["resolver"]
+
+
+def cache_artifact(cache_dir, version, platform="debian", arch="x86_64", name=None):
+    """Lay out an artifact the way bigfix-remote-client-relevance's cache does."""
+    folder = cache_dir / "qna" / version / f"{platform}-{arch}"
+    folder.mkdir(parents=True)
+    artifact = folder / (name or f"BESAgent-{version}-debian10.amd64.deb")
+    artifact.write_bytes(b"deb")
+    # written only after the checksum matched: the mark of a finished download
+    (folder / f"{artifact.name}.sha256").write_text("x  y\n")
+    return artifact
+
+
+def resolver(cache_dir, *, resolve_spec=None, inner=None):
+    def no_network_spec(spec, *, cache_dir):
+        raise AssertionError("unexpected release index lookup")
+
+    async def no_network_inner(spec, target):
+        raise AssertionError("unexpected download")
+
+    return CachedQnaResolver(
+        cache_dir=cache_dir,
+        resolve_spec=resolve_spec or no_network_spec,
+        inner=inner or no_network_inner,
+    )
+
+
+LINUX = Target(kind="local", name="local", platform="debian", arch="x86_64")
+
+
+def test_resolver_uses_a_cached_artifact_without_downloading(tmp_path):
+    artifact = cache_artifact(tmp_path, "11.0.7.61")
+    seen = []
+
+    def resolve_spec(spec, *, cache_dir):
+        seen.append((spec, cache_dir))
+        return "11.0.7.61"
+
+    r = resolver(tmp_path, resolve_spec=resolve_spec)
+    got = asyncio.run(r("11.0", LINUX))
+    assert (got.version, got.artifact_path) == ("11.0.7.61", artifact)
+    # the stream lookup goes through the library's own (24 h) release-index cache
+    assert seen == [("11.0", tmp_path)]
+
+
+def test_resolver_downloads_when_not_cached_and_remembers_it(tmp_path):
+    downloads = []
+
+    async def inner(spec, target):
+        downloads.append((spec, target.platform, target.arch))
+        return ResolvedQna(version=spec, artifact_path=tmp_path / "a.deb")
+
+    r = resolver(tmp_path, resolve_spec=lambda spec, *, cache_dir: "11.0.7.61", inner=inner)
+    first = asyncio.run(r("11.0", LINUX))
+    second = asyncio.run(r("11.0", LINUX))  # a later expression: a new event loop
+    assert first == second
+    # an exact version, so the library skips its own release-index fetch
+    assert downloads == [("11.0.7.61", "debian", "x86_64")]
+
+
+def test_resolver_offline_falls_back_to_the_newest_cached_artifact(tmp_path):
+    cache_artifact(tmp_path, "11.0.6.137")
+    newest = cache_artifact(tmp_path, "11.0.7.61")
+    cache_artifact(tmp_path, "10.0.9.21")
+    cache_artifact(tmp_path, "11.0.8.1", arch="arm64")  # another arch doesn't count
+
+    def offline(spec, *, cache_dir):
+        raise OSError("no network")
+
+    got = asyncio.run(resolver(tmp_path, resolve_spec=offline)("11.0", LINUX))
+    assert (got.version, got.artifact_path) == ("11.0.7.61", newest)
+
+
+def test_resolver_ignores_an_unfinished_download(tmp_path):
+    folder = tmp_path / "qna" / "11.0.7.61" / "debian-x86_64"
+    folder.mkdir(parents=True)
+    (folder / "BESAgent.deb.part").write_bytes(b"half")
+
+    def offline(spec, *, cache_dir):
+        raise OSError("no network")
+
+    with pytest.raises(OSError, match="no network"):
+        asyncio.run(resolver(tmp_path, resolve_spec=offline)("11.0", LINUX))
+
+
+def test_resolver_remembers_a_failure_instead_of_retrying_every_expression(tmp_path):
+    lookups = []
+
+    def offline(spec, *, cache_dir):
+        lookups.append(spec)
+        raise OSError("no network")
+
+    r = resolver(tmp_path, resolve_spec=offline)
+    for _ in range(2):
+        with pytest.raises(OSError, match="no network"):
+            asyncio.run(r("11.0", LINUX))
+    assert lookups == ["11.0"]
+
+
+def test_resolver_does_not_hide_a_malformed_spec_behind_the_cache(tmp_path):
+    cache_artifact(tmp_path, "11.0.7.61")
+
+    def malformed(spec, *, cache_dir):
+        raise ValueError(f"{spec!r} is not a version spec")
+
+    with pytest.raises(ValueError, match="not a version spec"):
+        asyncio.run(resolver(tmp_path, resolve_spec=malformed)("11.0.7", LINUX))
+
+
+def test_resolver_does_not_fall_back_past_a_checksum_mismatch(tmp_path):
+    from bigfix_remote_client_relevance.bootstrap.cache import ArtifactCacheError
+
+    cache_artifact(tmp_path, "11.0.6.137")
+
+    async def bad_download(spec, target):
+        raise ArtifactCacheError("checksum mismatch for BESAgent.deb")
+
+    r = resolver(tmp_path, resolve_spec=lambda spec, *, cache_dir: "11.0.7.61", inner=bad_download)
+    with pytest.raises(ArtifactCacheError, match="checksum mismatch"):
+        asyncio.run(r("11.0", LINUX))
+
+
+# --- the local platform, for picking the right download -----------------------
+
+
+@pytest.mark.parametrize(
+    ("os_release", "expected"),
+    [
+        ('ID=debian\nVERSION_ID="12"\n', "debian"),
+        ("ID=ubuntu\nID_LIKE=debian\n", "ubuntu"),
+        ('ID="rocky"\nID_LIKE="rhel centos fedora"\n', "rhel"),
+        ('ID=opensuse-leap\nID_LIKE="suse opensuse"\n', "suse"),
+    ],
+)
+def test_local_linux_platform_comes_from_os_release(tmp_path, monkeypatch, os_release, expected):
+    """bigfix-remote-client-relevance's local transport always guesses "ubuntu",
+    which gave a Debian 12 container a qna too new for its glibc."""
+    monkeypatch.setattr("sys.platform", "linux")
+    path = tmp_path / "os-release"
+    path.write_text(os_release)
+    assert local_platform(str(path)) == expected
+
+
+def test_local_platform_is_left_to_the_library_off_linux(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert local_platform(str(tmp_path / "missing")) is None
+
+
+def test_local_platform_without_os_release_is_left_to_the_library(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
+    assert local_platform(str(tmp_path / "missing")) is None
+
+
+def test_a_downloading_local_target_carries_the_platform():
+    t = make_target(find_qna=lambda: None, platform_of=lambda: "debian")
+    assert (t.qna_version, t.platform) == ("11.0", "debian")
+
+
+def test_an_installed_qna_needs_no_platform():
+    t = make_target(find_qna=lambda: "/usr/bin/qna", platform_of=lambda: "debian")
+    assert t.platform is None
+
+
+def test_the_offline_fallback_warns_in_one_line(tmp_path, caplog):
+    """Being offline is expected: one line saying so, not a traceback."""
+    cache_artifact(tmp_path, "11.0.7.61")
+
+    def offline(spec, *, cache_dir):
+        raise OSError("Failed to resolve 'support.bigfix.com'")
+
+    asyncio.run(resolver(tmp_path, resolve_spec=offline)("11.0", LINUX))
+    (warning,) = (r for r in caplog.records if r.levelname == "WARNING")
+    assert warning.exc_info is None
+    assert "11.0.7.61" in warning.getMessage()
+    assert "support.bigfix.com" in warning.getMessage()

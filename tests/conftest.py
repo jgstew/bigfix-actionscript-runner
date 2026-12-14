@@ -79,6 +79,7 @@ class ScriptedRunner:
     ) -> None:
         self.commands: list[str] = []
         self.inputs: list[bytes | None] = []
+        self.timeouts: list[float | None] = []
         self.puts: list[tuple[str, str]] = []
         self.respond = respond or (lambda source, data: (b"", b"", 0))
         self.closed = False
@@ -92,6 +93,7 @@ class ScriptedRunner:
     ) -> tuple[bytes, bytes, int]:
         self.commands.append(command)
         self.inputs.append(input)
+        self.timeouts.append(timeout)
         return self.respond(decode_powershell(command), input)
 
     def put_file(self, local, remote: str) -> None:
