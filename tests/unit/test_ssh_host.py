@@ -11,7 +11,7 @@ import pytest
 from conftest import ScriptedRunner
 
 from bigfix_actionscript_runner.host import HostError
-from bigfix_actionscript_runner.ssh_host import SSHHost
+from bigfix_actionscript_runner.ssh_host import LONG_FILE_OP_TIMEOUT_S, SSHHost
 
 
 def test_detects_posix_when_uname_answers():
@@ -125,6 +125,58 @@ def test_windows_write_bytes_sends_base64_on_stdin():
     assert "Append" in runner.scripts[0]
 
 
+def test_windows_write_bytes_sends_a_large_file_in_bounded_chunks():
+    """One huge stdin stream into PowerShell once hung forever (issue #27)."""
+    data = bytes(range(256)) * 1024  # 256 KiB
+    host, runner = windows()
+    host.write_bytes("C:\\a.bin", data)
+    assert len(runner.inputs) > 1
+    assert all(len(i) <= 64 * 1024 for i in runner.inputs)
+    assert b"".join(base64.b64decode(i) for i in runner.inputs) == data
+    # the first chunk replaces the file, the rest append to it
+    assert "WriteAllBytes" in runner.scripts[0]
+    assert all("Append" in s for s in runner.scripts[1:])
+
+
+def test_windows_write_bytes_of_an_empty_file_still_writes_it():
+    host, runner = windows()
+    host.write_bytes("C:\\a.bin", b"")
+    assert len(runner.commands) == 1
+    assert "WriteAllBytes" in runner.scripts[0]
+
+
+@pytest.mark.parametrize("is_windows", [True, False])
+def test_every_file_operation_has_a_timeout(is_windows):
+    """A stuck operation fails with an error instead of hanging the run (issue #27)."""
+    runner = ScriptedRunner(lambda s, d: (b"0" * 64 + b"\n", b"", 0))
+    host = SSHHost("u@h", runner=runner, windows=is_windows)
+    path = "C:\\a" if is_windows else "/a"
+    host.write_bytes(path, b"x" * 100_000)
+    host.mkdir(path)
+    host.exists(path)
+    host.sha256(path)
+    assert runner.timeouts and all(t is not None and t > 0 for t in runner.timeouts)
+
+
+def test_a_bigger_write_gets_more_time():
+    runner = ScriptedRunner()
+    host = SSHHost("u@h", runner=runner, windows=False)
+    host.write_bytes("/small", b"x")
+    host.write_bytes("/big", b"x" * 50_000_000)
+    small, big = runner.timeouts
+    assert small is not None and big is not None and big > small
+
+
+def test_a_timed_out_file_operation_says_so():
+    class Stuck(ScriptedRunner):
+        def run(self, command, *, input=None, timeout=None):
+            raise TimeoutError(command)
+
+    host = SSHHost("u@win", runner=Stuck(), windows=True)
+    with pytest.raises(HostError, match="timed out after .* seconds"):
+        host.write_bytes("C:\\a.bin", b"x")
+
+
 def test_windows_sha256_is_lowercase():
     host, _ = windows(lambda s, d: (b"2CF24DBA\r\n", b"", 0))
     assert host.sha256("C:\\a") == "2cf24dba"
@@ -187,3 +239,55 @@ def test_windows_start_failures_are_host_errors():
     host, _ = windows(lambda s, d: (b"", b"bfasr: This command cannot be run\r\n", 127))
     with pytest.raises(HostError, match="can't run: This command cannot be run"):
         host.run(["C:\\nope.exe"], cwd="C:\\", wait=True)
+
+
+@pytest.mark.parametrize("is_windows", [True, False])
+def test_operations_that_scale_with_file_size_get_a_long_timeout(is_windows):
+    """Hashing a multi-GB prefetch on a slow disk must not hit the short timeout."""
+    runner = ScriptedRunner(lambda s, d: (b"0" * 64 + b"\n", b"", 0))
+    host = SSHHost("u@h", runner=runner, windows=is_windows)
+    host.mkdir("/a")
+    short = runner.timeouts[-1]
+    for op in (
+        lambda: host.sha256("/a"),
+        lambda: host.copy_file("/a", "/b"),
+        lambda: host.move("/a", "/b"),
+        lambda: host.delete_tree("/a"),
+        lambda: host.read_bytes("/a"),
+    ):
+        op()
+        assert runner.timeouts[-1] is not None and short is not None
+        assert runner.timeouts[-1] >= LONG_FILE_OP_TIMEOUT_S > short
+
+
+def test_a_stuck_sftp_put_times_out(tmp_path, monkeypatch):
+    """put_file (prefetches) also can't hang the run forever."""
+    import asyncio
+
+    from bigfix_actionscript_runner import ssh_host
+
+    class StuckSftp:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def put(self, local, remote):
+            await asyncio.sleep(3600)
+
+    class Conn:
+        def start_sftp_client(self):
+            return StuckSftp()
+
+    monkeypatch.setattr(ssh_host, "FILE_OP_TIMEOUT_S", 0.05)
+    runner = ssh_host.AsyncsshRunner.__new__(ssh_host.AsyncsshRunner)
+    runner._loop = asyncio.new_event_loop()
+    runner._conn = Conn()
+    local = tmp_path / "f"
+    local.write_bytes(b"x")
+    try:
+        with pytest.raises(HostError, match="timed out"):
+            runner.put_file(local, "/remote/f")
+    finally:
+        runner._loop.close()

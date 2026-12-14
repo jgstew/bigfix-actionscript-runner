@@ -32,6 +32,21 @@ _MARK = "bfasr:"
 
 _WINDOWS_UNAMES = (b"MINGW", b"MSYS", b"CYGWIN", b"WINDOWS")
 
+# Every file operation gets a timeout, so a stuck one (a Windows PowerShell
+# once sat in its stdin read for good, issue #27) fails with an error naming
+# the step instead of hanging the run: this much, plus time for the payload at
+# a deliberately slow rate.
+FILE_OP_TIMEOUT_S = 120.0
+_SLOW_BYTES_PER_S = 100_000
+# Operations whose time grows with a file this side can't size cheaply
+# (hashing a multi-GB prefetch, deleting a big tree): bounded, but generously.
+LONG_FILE_OP_TIMEOUT_S = 3600.0
+
+# Each Windows write sends at most this much base64 on stdin: the first chunk
+# replaces the file and the rest append. 48 KiB of data is 64 KiB of base64,
+# the stdin size bigfix-remote-client-relevance found safe for Windows OpenSSH.
+_WINDOWS_WRITE_CHUNK = 48 * 1024
+
 
 class CommandRunner(Protocol):
     """The slice of an SSH connection SSHHost uses. Raises TimeoutError on timeout."""
@@ -105,8 +120,11 @@ class AsyncsshRunner:
             async with self._conn.start_sftp_client() as sftp:
                 await sftp.put(str(local), remote)
 
+        timeout = FILE_OP_TIMEOUT_S + Path(local).stat().st_size / _SLOW_BYTES_PER_S
         try:
-            self._loop.run_until_complete(go())
+            self._loop.run_until_complete(asyncio.wait_for(go(), timeout))
+        except TimeoutError as e:
+            raise HostError(f"SFTP put to {remote} timed out after {timeout:g} seconds") from e
         except (OSError, asyncssh.Error) as e:
             raise HostError(f"SFTP put to {remote} failed: {e}") from e
 
@@ -166,33 +184,50 @@ class SSHHost:
         try:
             return self._runner.run(command, input=input, timeout=timeout)
         except TimeoutError as e:
-            raise HostError(f"timed out after {timeout} seconds") from e
+            raise HostError(f"timed out after {timeout:g} seconds") from e
 
     def _sh(self, script: str, *args: str, sudo: bool = True) -> str:
         line = shlex.join(["sh", "-c", script, "sh", *args])
         return f"sudo -n {line}" if sudo and self.become else line
 
-    def _do(self, command: str, *, input: bytes | None = None) -> bytes:
-        out, err, code = self._exec(command, input=input)
+    @staticmethod
+    def _file_op_timeout(input: bytes | None) -> float:
+        return FILE_OP_TIMEOUT_S + len(input or b"") / _SLOW_BYTES_PER_S
+
+    def _do(
+        self, command: str, *, input: bytes | None = None, timeout: float | None = None
+    ) -> bytes:
+        if timeout is None:
+            timeout = self._file_op_timeout(input)
+        out, err, code = self._exec(command, input=input, timeout=timeout)
         if code != 0:
             raise HostError(err.decode(errors="replace").strip() or f"exit code {code}")
         return out
 
     def _posix(
-        self, script: str, *args: str, input: bytes | None = None, sudo: bool = True
+        self,
+        script: str,
+        *args: str,
+        input: bytes | None = None,
+        sudo: bool = True,
+        timeout: float | None = None,
     ) -> bytes:
-        return self._do(self._sh(script, *args, sudo=sudo), input=input)
+        return self._do(self._sh(script, *args, sudo=sudo), input=input, timeout=timeout)
 
-    def _win(self, source: str, *, input: bytes | None = None) -> bytes:
-        return self._do(powershell_command(source), input=input)
+    def _win(
+        self, source: str, *, input: bytes | None = None, timeout: float | None = None
+    ) -> bytes:
+        return self._do(powershell_command(source), input=input, timeout=timeout)
 
     def _test(self, flag: str, ps_type: str, path: str) -> bool:
         if self.windows:
             source = (
                 f"if (Test-Path -LiteralPath {_ps(path)}{ps_type}) {{ exit 0 }} else {{ exit 1 }}"
             )
-            return self._exec(powershell_command(source))[2] == 0
-        return self._exec(self._sh(f'test {flag} "$1"', path))[2] == 0
+            command = powershell_command(source)
+        else:
+            command = self._sh(f'test {flag} "$1"', path)
+        return self._exec(command, timeout=self._file_op_timeout(None))[2] == 0
 
     # -- Host ------------------------------------------------------------------------
 
@@ -226,35 +261,51 @@ class SSHHost:
 
     def read_bytes(self, path: str) -> bytes:
         if self.windows:
-            out = self._win(f"[Convert]::ToBase64String([IO.File]::ReadAllBytes({_ps(path)}))")
+            out = self._win(
+                f"[Convert]::ToBase64String([IO.File]::ReadAllBytes({_ps(path)}))",
+                timeout=LONG_FILE_OP_TIMEOUT_S,
+            )
             return base64.b64decode(out.strip())
-        return self._posix('cat -- "$1"', path)
+        return self._posix('cat -- "$1"', path, timeout=LONG_FILE_OP_TIMEOUT_S)
 
     def write_bytes(self, path: str, data: bytes, *, append: bool = False) -> None:
         if self.windows:
-            read = "$d = [Convert]::FromBase64String([Console]::In.ReadToEnd()); "
-            if append:
-                source = (
-                    f"{read}$f = [IO.File]::Open({_ps(path)}, [IO.FileMode]::Append); "
-                    "$f.Write($d, 0, $d.Length); $f.Close()"
-                )
-            else:
-                source = f"{read}[IO.File]::WriteAllBytes({_ps(path)}, $d)"
-            self._win(source, input=base64.b64encode(data))
+            # range(0, 0, n) is empty, but an empty write must still create the file
+            for start in range(0, len(data), _WINDOWS_WRITE_CHUNK) or [0]:
+                chunk = data[start : start + _WINDOWS_WRITE_CHUNK]
+                self._windows_write(path, chunk, append=append or start > 0)
         else:
             self._posix('cat >> "$1"' if append else 'cat > "$1"', path, input=data)
 
+    def _windows_write(self, path: str, data: bytes, *, append: bool) -> None:
+        read = "$d = [Convert]::FromBase64String([Console]::In.ReadToEnd()); "
+        if append:
+            source = (
+                f"{read}$f = [IO.File]::Open({_ps(path)}, [IO.FileMode]::Append); "
+                "$f.Write($d, 0, $d.Length); $f.Close()"
+            )
+        else:
+            source = f"{read}[IO.File]::WriteAllBytes({_ps(path)}, $d)"
+        self._win(source, input=base64.b64encode(data))
+
     def copy_file(self, src: str, dst: str) -> None:
         if self.windows:
-            self._win(f"Copy-Item -LiteralPath {_ps(src)} -Destination {_ps(dst)}")
+            self._win(
+                f"Copy-Item -LiteralPath {_ps(src)} -Destination {_ps(dst)}",
+                timeout=LONG_FILE_OP_TIMEOUT_S,
+            )
         else:
-            self._posix('cp -- "$1" "$2"', src, dst)
+            self._posix('cp -- "$1" "$2"', src, dst, timeout=LONG_FILE_OP_TIMEOUT_S)
 
     def move(self, src: str, dst: str) -> None:
         if self.windows:
-            self._win(f"Move-Item -LiteralPath {_ps(src)} -Destination {_ps(dst)}")
+            # across volumes a move is a copy
+            self._win(
+                f"Move-Item -LiteralPath {_ps(src)} -Destination {_ps(dst)}",
+                timeout=LONG_FILE_OP_TIMEOUT_S,
+            )
         else:
-            self._posix('mv -f -- "$1" "$2"', src, dst)
+            self._posix('mv -f -- "$1" "$2"', src, dst, timeout=LONG_FILE_OP_TIMEOUT_S)
 
     def delete_file(self, path: str) -> None:
         if self.windows:
@@ -270,10 +321,11 @@ class SSHHost:
         if self.windows:
             self._win(
                 f"if (Test-Path -LiteralPath {_ps(path)}) "
-                f"{{ Remove-Item -LiteralPath {_ps(path)} -Recurse -Force }}"
+                f"{{ Remove-Item -LiteralPath {_ps(path)} -Recurse -Force }}",
+                timeout=LONG_FILE_OP_TIMEOUT_S,
             )
         else:
-            self._posix('rm -rf -- "$1"', path)
+            self._posix('rm -rf -- "$1"', path, timeout=LONG_FILE_OP_TIMEOUT_S)
 
     def put_file(self, local: Path | str, dst: str) -> None:
         if self.windows:
@@ -290,11 +342,15 @@ class SSHHost:
 
     def sha256(self, path: str) -> str:
         if self.windows:
-            out = self._win(f"(Get-FileHash -Algorithm SHA256 -LiteralPath {_ps(path)}).Hash")
+            out = self._win(
+                f"(Get-FileHash -Algorithm SHA256 -LiteralPath {_ps(path)}).Hash",
+                timeout=LONG_FILE_OP_TIMEOUT_S,
+            )
         else:
             out = self._posix(
                 '{ sha256sum -- "$1" 2>/dev/null || shasum -a 256 -- "$1"; } | awk \'{print $1}\'',
                 path,
+                timeout=LONG_FILE_OP_TIMEOUT_S,
             )
         digest = out.decode().strip().lower()
         if not re.fullmatch(r"[0-9a-f]+", digest):

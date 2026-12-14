@@ -3,7 +3,7 @@
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, NoReturn
 
 import platformdirs
 import typer
@@ -22,12 +22,26 @@ EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_PREFLIGHT, EXIT_NOT_RELEVANT = 0, 1, 2, 3
 
 
 def build_evaluator(
-    ssh: str | None, timeout_s: float, overrides: dict[str, str], become: bool | None = None
+    ssh: str | None,
+    timeout_s: float,
+    overrides: dict[str, str],
+    become: bool | None = None,
+    qna_version: str | None = None,
+    qna_download: bool = True,
 ) -> Evaluator:
     """The real evaluator: bigfix-remote-client-relevance, --local or over SSH."""
     from .evaluate import QnaEvaluator, make_target
 
-    return QnaEvaluator(make_target(ssh, become), timeout_s=timeout_s, overrides=overrides)
+    target = make_target(ssh, become, qna_version=qna_version, qna_download=qna_download)
+    if ssh is None and qna_version is None and target.qna_version is not None:
+        # stderr, so stdout stays the trace or the --json payload; the first
+        # run downloads it, which takes a while
+        typer.echo(
+            f"No installed qna here; using qna {target.qna_version} downloaded by "
+            "bigfix-remote-client-relevance (cached; --no-qna-download to turn off).",
+            err=True,
+        )
+    return QnaEvaluator(target, timeout_s=timeout_s, overrides=overrides)
 
 
 def build_host(ssh: str | None, become: bool = False) -> Host:
@@ -229,9 +243,30 @@ def simulate(
     ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Print a JSON report")] = False,
     timeout: Annotated[float, typer.Option(help="Seconds per relevance evaluation")] = 60.0,
+    qna_version: Annotated[
+        str | None,
+        typer.Option(
+            "--qna-version",
+            metavar="SPEC",
+            help=(
+                "Download and use this qna ('11.0' or '11.0.7.61'), even where one is "
+                "installed (default: the installed qna, else a downloaded "
+                "11.0 for a local run)"
+            ),
+        ),
+    ] = None,
+    no_qna_download: Annotated[
+        bool,
+        typer.Option(
+            "--no-qna-download",
+            help="Use only an installed qna: never download one",
+        ),
+    ] = False,
 ) -> None:
     """Simulate one action: real relevance substitution, file commands in a sandbox."""
     problem = _usage_problem(execute, no_sandbox, site, sandbox_dir, ssh, become)
+    if qna_version is not None and no_qna_download:
+        problem = "--qna-version and --no-qna-download contradict each other."
     if problem:
         _fail(as_json, problem)
     try:
@@ -255,10 +290,15 @@ def simulate(
             print("\nPreflight found errors; nothing was run (use --no-preflight to run anyway).")
         raise typer.Exit(EXIT_PREFLIGHT)
 
+    qna: dict[str, Any] = {}
+    if qna_version is not None:
+        qna["qna_version"] = qna_version
+    if no_qna_download:
+        qna["qna_download"] = False
     evaluate = (
-        build_evaluator(ssh, timeout, overrides, become=True)
+        build_evaluator(ssh, timeout, overrides, become=True, **qna)
         if ssh and become
-        else build_evaluator(ssh, timeout, overrides)
+        else build_evaluator(ssh, timeout, overrides, **qna)
     )
     try:
         host = build_host(ssh, become)

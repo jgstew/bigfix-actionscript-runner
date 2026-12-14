@@ -41,10 +41,16 @@ def fake(monkeypatch):
     """Install a fake evaluator; returns the record of how it was built and called."""
     record = {"built": None, "builds": [], "calls": []}
 
-    def build_evaluator(ssh, timeout_s, overrides, become=None):
+    def build_evaluator(
+        ssh, timeout_s, overrides, become=None, qna_version=None, qna_download=True
+    ):
         built = {"ssh": ssh, "timeout_s": timeout_s, "overrides": overrides}
         if become is not None:
             built["become"] = become
+        if qna_version is not None:
+            built["qna_version"] = qna_version
+        if not qna_download:
+            built["qna_download"] = qna_download
         record["builds"].append(built)
         record["built"] = record["builds"][0]
 
@@ -93,6 +99,28 @@ def test_simulates_a_task_into_the_sandbox(tmp_path, fake):
     assert "Completed" in r.output
     assert "/bin/echo done" in r.output
     assert fake["built"]["ssh"] is None  # --local by default
+
+
+def test_qna_defaults_to_installed_else_downloaded(tmp_path, fake):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--sandbox", str(tmp_path / "sb")])
+    assert r.exit_code == 0, r.output
+    assert "qna_version" not in fake["built"] and "qna_download" not in fake["built"]
+
+
+def test_qna_version_and_no_qna_download_reach_the_evaluator(tmp_path, fake):
+    script = str(write(tmp_path))
+    r = runner.invoke(cli.app, [script, "--sandbox", str(tmp_path / "a"), "--qna-version", "11.0"])
+    assert r.exit_code == 0, r.output
+    assert fake["builds"][-1]["qna_version"] == "11.0"
+    r = runner.invoke(cli.app, [script, "--sandbox", str(tmp_path / "b"), "--no-qna-download"])
+    assert r.exit_code == 0, r.output
+    assert fake["builds"][-1]["qna_download"] is False
+
+
+def test_qna_version_and_no_qna_download_contradict(tmp_path, fake):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--qna-version", "11.0", "--no-qna-download"])
+    assert r.exit_code == 2
+    assert "contradict" in r.output
 
 
 def test_text_trace_shows_sandbox_paths_short(tmp_path, fake):
@@ -266,7 +294,7 @@ def test_parameters_set_later_are_deferred_in_the_baseline(tmp_path, fake):
 def test_a_change_is_shown_once_not_at_every_use(tmp_path, monkeypatch):
     """An expression whose value changed is noted at its first step, not every use."""
 
-    def build_evaluator(ssh, timeout_s, overrides):
+    def build_evaluator(ssh, timeout_s, overrides, **_):
         def evaluate(expr):
             m = re.fullmatch(r'exists file "([^"]*)" of folder "([^"]*)"', expr)
             if not m:
