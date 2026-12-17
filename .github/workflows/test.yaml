@@ -33,7 +33,8 @@ jobs:
         os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
         include:
-          - os: macos-latest
+          # Intel: macos-latest (arm64) jobs went unassigned for 15 min and failed the 0.3.0 release
+          - os: macos-26-intel
             python-version: "3.12"
           - os: windows-latest
             python-version: "3.12"
