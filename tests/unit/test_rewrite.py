@@ -111,3 +111,12 @@ def test_unresolved_client_context_is_logged(caplog):
         rewrite('parameter "nope"', ctx())
     assert 'parameter "nope"' in caplog.text
     assert "not set" in caplog.text
+
+
+def test_the_computer_id_regex_fallback_keeps_other_inspectors_and_negative_ids():
+    # unparsable (a dangling `and (`), so these take the regex path
+    assert rewrite("computer ids and (", ctx(computer_id=7)) == "7 and ("
+    assert rewrite("downloader computer id of x and (", ctx(computer_id=7)) == (
+        "downloader computer id of x and ("
+    )
+    assert rewrite("computer id as string and (", ctx(computer_id=-5)) == "(-5) as string and ("

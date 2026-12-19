@@ -12,7 +12,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-from .client_context import ClientContext, relevance_string, simulate
+from .client_context import ClientContext, _integer, relevance_string, simulate
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +37,8 @@ _ACTION = r"of\s+(?:active\s+)?action\b"
 _PARAMETER = re.compile(rf'\bparameter\s+"([^"]*)"(?:\s+{_ACTION})?', re.IGNORECASE)
 _ID = re.compile(rf"\bid\s+{_ACTION}", re.IGNORECASE)
 # the plural is the same number: the simulator tracks the last wait's code
-_COMPUTER_ID = re.compile(r"\bcomputer\s+id\b", re.IGNORECASE)
+# `computer id` the global: `downloader computer id of <peer>` is another inspector
+_COMPUTER_ID = re.compile(r"\bcomputer\s+ids?\b(?!\s+of\b)", re.IGNORECASE)
 _EXIT = re.compile(rf"\bexit\s+codes?\s+{_ACTION}", re.IGNORECASE)
 _SITE = re.compile(r"\bclient\s+folder(s?)\s+of\s+current\s+site\b", re.IGNORECASE)
 _DATA = re.compile(r"\bdata\s+folder(s?)\s+of\s+client\b", re.IGNORECASE)
@@ -50,7 +51,7 @@ def _rewrite_code(code: str, ctx: ActionContext, folders: bool) -> str:
 
     code = _PARAMETER.sub(parameter, code)
     code = _ID.sub(str(ctx.action_id), code)
-    code = _COMPUTER_ID.sub(str(ctx.computer_id), code)
+    code = _COMPUTER_ID.sub(_integer(ctx.computer_id), code)
     code = _EXIT.sub(str(ctx.exit_code), code)
     if folders:
         code = _SITE.sub(lambda m: f"folder{m.group(1)} {relevance_string(ctx.site_folder)}", code)

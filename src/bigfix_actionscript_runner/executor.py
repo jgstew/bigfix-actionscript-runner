@@ -9,6 +9,7 @@ top-level `prefetch`/`download` statements only when their line runs.
 
 import email.utils
 import hashlib
+import logging
 import re
 import shlex
 import tempfile
@@ -92,6 +93,9 @@ def split_args(text: str) -> list[str]:
         m.group(1) if m.group(1) is not None else m.group(2)
         for m in re.finditer(r'"([^"]*)"|(\S+)', text)
     ]
+
+
+log = logging.getLogger(__name__)
 
 
 # a progress message is one terminal line, not a createfile body
@@ -211,10 +215,16 @@ class Simulator:
         self._staged: dict[int, _Staged] = {}
 
     def _progress(self, message: str) -> None:
-        if self._on_progress is not None:
-            if len(message) > PROGRESS_WIDTH:
-                message = message[: PROGRESS_WIDTH - 3] + "..."
+        if self._on_progress is None:
+            return
+        message = " ".join(message.split())  # a .bes relevance often spans lines
+        if len(message) > PROGRESS_WIDTH:
+            message = message[: PROGRESS_WIDTH - 3] + "..."
+        try:
             self._on_progress(message)
+        except Exception:
+            # progress is a courtesy: a closed stderr mustn't lose the run's report
+            log.debug("progress callback failed", exc_info=True)
 
     # -- relevance ------------------------------------------------------------
 
