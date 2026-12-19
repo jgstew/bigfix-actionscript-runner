@@ -1,10 +1,11 @@
 """Relevance evaluation through bigfix-remote-client-relevance (local or SSH)."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
-from bigfix_remote_client_relevance import ResolvedQna, Target
+from bigfix_remote_client_relevance import ResolvedQna, Target, evaluate_client_relevance
 
 from bigfix_actionscript_runner.evaluate import (
     DEFAULT_QNA_VERSION,
@@ -329,3 +330,132 @@ def test_the_offline_fallback_warns_in_one_line(tmp_path, caplog):
     assert warning.exc_info is None
     assert "11.0.7.61" in warning.getMessage()
     assert "support.bigfix.com" in warning.getMessage()
+
+
+# -- one SSH connection for the run's relevance (#51 part 2) ------------------------
+#
+# These drive the real bigfix-remote-client-relevance orchestrator and
+# TransportSSH; only the connection is fake.
+
+
+class FakeSSHConnection:
+    """The SSHRunner slice TransportSSH uses: answers the probes and `n + 1` as qna would."""
+
+    def __init__(self, *, qna_hangs=False):
+        self.qna_hangs = qna_hangs
+        self.commands = []
+        self.closed = False
+
+    async def run(self, command, *, input=None, timeout=None):
+        self.commands.append(command)
+        if command.startswith("uname"):
+            return "Linux\ndebian debian\n", "", 0
+        if "-showtypes" in command:
+            if self.qna_hangs:
+                await asyncio.sleep(5)  # finite, so a regression can't hang the suite
+            return "".join(f"A: {int(x.split()[0]) + 1}\n" for x in input.split("\n") if x), "", 0
+        if "command -v qna" in command:  # qna discovery
+            return "/opt/BESClient/bin/qna\n", "", 0
+        return "", "", 0
+
+    async def put_file(self, local, remote):
+        pass
+
+    async def close(self):
+        self.closed = True
+
+
+def ssh_evaluator(conn, connects, **kwargs):
+    async def connect():
+        connects.append(1)
+        return conn
+
+    return QnaEvaluator(
+        Target(kind="ssh", name="h", user="u"), connection_factory=connect, **kwargs
+    )
+
+
+def test_one_ssh_connection_for_the_run():
+    conn, connects = FakeSSHConnection(), []
+    ev = ssh_evaluator(conn, connects)
+    try:
+        assert [ev("1 + 1"), ev("2 + 1"), ev("3 + 1")] == [["2"], ["3"], ["4"]]
+        assert len(connects) == 1
+        assert not conn.closed  # still open for the rest of the run
+    finally:
+        ev.close()
+
+
+def test_the_platform_is_probed_once_for_the_run():
+    conn = FakeSSHConnection()
+    ev = ssh_evaluator(conn, [])
+    try:
+        for i in range(3):
+            ev(f"{i} + 1")
+        assert sum(c.startswith("uname") for c in conn.commands) == 1
+    finally:
+        ev.close()
+
+
+def test_close_closes_the_connection_once():
+    conn = FakeSSHConnection()
+    ev = ssh_evaluator(conn, [])
+    ev("1 + 1")
+    ev.close()
+    assert conn.closed
+    ev.close()  # again: a no-op
+
+
+def test_close_without_any_evaluation_is_a_no_op():
+    ssh_evaluator(FakeSSHConnection(), []).close()
+
+
+def test_a_target_that_stops_answering_fails_fast_for_the_rest_of_the_run():
+    """The reused transport keeps bigfix-remote-client-relevance's #98 state:
+    after two expressions in a row time out, the target is given up on."""
+    ev = ssh_evaluator(FakeSSHConnection(qna_hangs=True), [], timeout_s=0.1)
+    try:
+        for expr in ("1 + 1", "2 + 1"):
+            with pytest.raises(SubstitutionError):
+                ev(expr)
+        started = time.monotonic()
+        with pytest.raises(SubstitutionError, match="nothing more is sent"):
+            ev("3 + 1")
+        assert time.monotonic() - started < 0.1
+    finally:
+        ev.close()
+
+
+def test_the_library_releases_a_given_transport_after_every_call():
+    """Why the runner's transport defers aclose: the orchestrator calls it at the
+    end of every evaluate_client_relevance call. If that ever stops, the
+    deferral can go."""
+    from bigfix_remote_client_relevance import TransportSSH
+
+    closes = []
+
+    class Counting(TransportSSH):
+        async def aclose(self):
+            closes.append(1)
+
+    async def connect():
+        return FakeSSHConnection()
+
+    transport = Counting("h", connection_factory=connect)
+
+    async def two_calls():
+        for expr in ("1 + 1", "2 + 1"):
+            await evaluate_client_relevance(
+                expr, [Target(kind="ssh", name="h")], transport_factory=lambda _t: transport
+            )
+
+    asyncio.run(two_calls())
+    assert len(closes) == 2
+
+
+def test_a_local_target_still_uses_the_api_as_before():
+    calls = []
+    ev = QnaEvaluator(make_target(), api=fake_api(["1"], calls=calls))
+    ev("a")
+    assert "transport_factory" not in calls[0][2]
+    ev.close()
