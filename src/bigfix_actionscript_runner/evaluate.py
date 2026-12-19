@@ -7,7 +7,7 @@ import re
 import sys
 from collections.abc import Callable, Coroutine, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from bigfix_remote_client_relevance import (
     ResolvedQna,
@@ -242,6 +242,23 @@ class _RunScopedSSH(TransportSSH):
     async def close_for_run(self) -> None:
         await TransportSSH.aclose(self)
 
+    def connection_lost(self) -> bool:
+        """Whether the far side closed the connection (sshd keepalive, a NAT timeout).
+
+        The library forgets a connection only after a hang, not after a lost
+        one: with a transport per call that didn't matter, but this one is kept.
+        """
+        runner = self._runner
+        conn = getattr(runner, "_connection", runner)  # the library's asyncssh adapter
+        is_closed = getattr(conn, "is_closed", None)
+        return bool(callable(is_closed) and is_closed())
+
+    async def drop_connection(self) -> None:
+        """Forget a lost connection; the next evaluation connects again."""
+        runner, self._runner = self._runner, None
+        if runner is not None:
+            await self._close_quietly(runner, CLOSE_TIMEOUT_S)
+
 
 class QnaEvaluator:
     """Callable(expr) -> answers; raises SubstitutionError like a failed client substitution.
@@ -279,19 +296,30 @@ class QnaEvaluator:
         if expr in self.overrides:
             return [self.overrides[expr]]
         self.calls += 1
-        kwargs: dict[str, Any] = {"timeout_s": self.timeout_s}
-        if self._resolver is not None:
-            kwargs["resolver"] = self._resolver
-        if self.target.kind == "ssh":
-            transport = self._ssh_transport()
-            kwargs["transport_factory"] = lambda _target: transport
-        if self._loop is None:
-            self._loop = asyncio.new_event_loop()
-        results: list[Any] = self._loop.run_until_complete(self._api(expr, [self.target], **kwargs))
-        result = results[0]
+        result = self._evaluate(expr)
         if result.error:
             raise SubstitutionError(self._message(result.error, result.error_kind or "error"))
         return list(result.answers)
+
+    def _evaluate(self, expr: str) -> Any:
+        kwargs: dict[str, Any] = {"timeout_s": self.timeout_s}
+        if self._resolver is not None:
+            kwargs["resolver"] = self._resolver
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+        if self.target.kind != "ssh":
+            return self._loop.run_until_complete(self._api(expr, [self.target], **kwargs))[0]
+        transport = self._ssh_transport()
+        kwargs["transport_factory"] = lambda _target: transport
+        if transport.connection_lost():
+            self._loop.run_until_complete(transport.drop_connection())
+        result = self._loop.run_until_complete(self._api(expr, [self.target], **kwargs))[0]
+        if result.error_kind == "transport" and transport.connection_lost():
+            # lost while this expression was sent (the close is only noticed
+            # then, since nothing runs this loop between expressions): once more
+            self._loop.run_until_complete(transport.drop_connection())
+            result = self._loop.run_until_complete(self._api(expr, [self.target], **kwargs))[0]
+        return result
 
     def _ssh_transport(self) -> _RunScopedSSH:
         if self._transport is None:
@@ -308,6 +336,12 @@ class QnaEvaluator:
                 connection_factory=self._connection_factory,
             )
         return self._transport
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def close(self) -> None:
         """Close the run's SSH connection and event loop. Safe to call again."""

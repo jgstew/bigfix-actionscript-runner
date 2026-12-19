@@ -4,6 +4,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
+import asyncssh
 import pytest
 from bigfix_remote_client_relevance import ResolvedQna, Target, evaluate_client_relevance
 
@@ -341,12 +342,21 @@ def test_the_offline_fallback_warns_in_one_line(tmp_path, caplog):
 class FakeSSHConnection:
     """The SSHRunner slice TransportSSH uses: answers the probes and `n + 1` as qna would."""
 
-    def __init__(self, *, qna_hangs=False):
+    def __init__(self, *, qna_hangs=False) -> None:
         self.qna_hangs = qna_hangs
         self.commands = []
         self.closed = False
+        self.dropped = False  # by the far side: sshd keepalive, a NAT timeout
+        self.drops_when_used = False  # dropped, but only noticed on the next command
+
+    def is_closed(self):
+        return self.dropped
 
     async def run(self, command, *, input=None, timeout=None):
+        if self.drops_when_used:
+            self.dropped = True
+        if self.dropped:
+            raise asyncssh.ConnectionLost("Connection lost")
         self.commands.append(command)
         if command.startswith("uname"):
             return "Linux\ndebian debian\n", "", 0
@@ -386,6 +396,43 @@ def test_one_ssh_connection_for_the_run():
         ev.close()
 
 
+def test_a_dropped_connection_is_opened_again():
+    """A long `wait` leaves the qna connection idle, and the far side may drop
+    it; the next expression connects again rather than failing the run."""
+    conns = []
+
+    async def connect():
+        conns.append(FakeSSHConnection())
+        return conns[-1]
+
+    ev = QnaEvaluator(Target(kind="ssh", name="h"), connection_factory=connect)
+    try:
+        assert ev("1 + 1") == ["2"]
+        conns[0].dropped = True
+        assert ev("2 + 1") == ["3"]
+        assert ev("3 + 1") == ["4"]
+        assert len(conns) == 2
+    finally:
+        ev.close()
+
+
+def test_a_drop_noticed_only_while_sending_is_retried_once():
+    conns = []
+
+    async def connect():
+        conns.append(FakeSSHConnection())
+        return conns[-1]
+
+    ev = QnaEvaluator(Target(kind="ssh", name="h"), connection_factory=connect)
+    try:
+        assert ev("1 + 1") == ["2"]
+        conns[0].drops_when_used = True
+        assert ev("2 + 1") == ["3"]
+        assert len(conns) == 2
+    finally:
+        ev.close()
+
+
 def test_the_platform_is_probed_once_for_the_run():
     conn = FakeSSHConnection()
     ev = ssh_evaluator(conn, [])
@@ -413,7 +460,7 @@ def test_close_without_any_evaluation_is_a_no_op():
 def test_a_target_that_stops_answering_fails_fast_for_the_rest_of_the_run():
     """The reused transport keeps bigfix-remote-client-relevance's #98 state:
     after two expressions in a row time out, the target is given up on."""
-    ev = ssh_evaluator(FakeSSHConnection(qna_hangs=True), [], timeout_s=0.1)
+    ev = ssh_evaluator(FakeSSHConnection(qna_hangs=True), [], timeout_s=0.5)
     try:
         for expr in ("1 + 1", "2 + 1"):
             with pytest.raises(SubstitutionError):
@@ -421,7 +468,7 @@ def test_a_target_that_stops_answering_fails_fast_for_the_rest_of_the_run():
         started = time.monotonic()
         with pytest.raises(SubstitutionError, match="nothing more is sent"):
             ev("3 + 1")
-        assert time.monotonic() - started < 0.1
+        assert time.monotonic() - started < 0.4  # no waiting out the timeout again
     finally:
         ev.close()
 
