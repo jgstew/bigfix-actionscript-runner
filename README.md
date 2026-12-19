@@ -201,7 +201,11 @@ Everything an action does goes over one SSH connection to the target:
   `override ... timeout_seconds=`, as on a client.
 - **Relevance** is evaluated by `qna` on the target through
   bigfix-remote-client-relevance; client folders point into the target's
-  sandbox, so relevance sees what the action wrote.
+  sandbox, so relevance sees what the action wrote. All of a run's relevance
+  goes over one more SSH connection, opened once (the target's platform is
+  probed once too), rather than a new connection per expression. After a
+  target stops answering qna, the rest of the run's relevance fails at once
+  instead of each expression waiting out `--timeout`.
 - **Prefetches** are downloaded and verified here (cached by SHA-256), put on
   the target, and their SHA-256 checked again there, much like a relay
   serving a client.

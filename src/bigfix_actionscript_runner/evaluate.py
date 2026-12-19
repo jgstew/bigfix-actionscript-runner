@@ -12,6 +12,7 @@ from typing import Any
 from bigfix_remote_client_relevance import (
     ResolvedQna,
     Target,
+    TransportSSH,
     evaluate_client_relevance,
     find_qna_path,
 )
@@ -25,6 +26,7 @@ from .substitution import SubstitutionError
 logger = logging.getLogger(__name__)
 
 Api = Callable[..., Coroutine[Any, Any, list[Any]]]
+ConnectionFactory = Callable[[], Coroutine[Any, Any, Any]]
 Resolver = Callable[[str | None, Target], Coroutine[Any, Any, ResolvedQna]]
 SpecResolver = Callable[..., str]
 
@@ -215,11 +217,40 @@ class CachedQnaResolver:
         return None
 
 
+# Closing the run's SSH transport is best effort, like any cleanup.
+CLOSE_TIMEOUT_S = 10.0
+
+
+class _RunScopedSSH(TransportSSH):
+    """A TransportSSH kept for the whole run, not one call.
+
+    bigfix-remote-client-relevance closes every transport (aclose) at the end
+    of each evaluate_client_relevance call, and the runner makes one call per
+    expression, so a plain transport would reconnect, and probe the target
+    again, for every substitution. This one ignores that aclose; the runner
+    closes it once, with close_for_run. A subclass, not a wrapper, because the
+    orchestrator finds a transport's optional abilities from its class.
+
+    Keeping it also keeps the library's hang handling (its #98/#99) for the
+    run: after a target stops answering, later expressions fail at once
+    instead of each waiting out the timeout.
+    """
+
+    async def aclose(self) -> None:
+        pass
+
+    async def close_for_run(self) -> None:
+        await TransportSSH.aclose(self)
+
+
 class QnaEvaluator:
     """Callable(expr) -> answers; raises SubstitutionError like a failed client substitution.
 
     `overrides` maps an exact expression to a fixed answer (for inspectors the
     evaluating machine doesn't have, e.g. Windows ones when simulating on a Mac).
+
+    An SSH target is evaluated over one connection for the whole run, on one
+    event loop; call close() when the run is done.
     """
 
     def __init__(
@@ -229,11 +260,17 @@ class QnaEvaluator:
         timeout_s: float = 60.0,
         overrides: Mapping[str, str] | None = None,
         api: Api = evaluate_client_relevance,
+        connection_factory: ConnectionFactory | None = None,
     ) -> None:
         self.target = target
         self.timeout_s = timeout_s
         self.overrides = dict(overrides or {})
         self._api = api
+        self._connection_factory = connection_factory
+        # Made on first use: an asyncssh connection belongs to the loop it was
+        # opened on, so the run keeps one loop rather than asyncio.run per call.
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._transport: _RunScopedSSH | None = None
         # One for the whole run, so a download is looked up once, not per expression.
         self._resolver = CachedQnaResolver() if target.qna_version is not None else None
         self.calls = 0
@@ -245,11 +282,48 @@ class QnaEvaluator:
         kwargs: dict[str, Any] = {"timeout_s": self.timeout_s}
         if self._resolver is not None:
             kwargs["resolver"] = self._resolver
-        results: list[Any] = asyncio.run(self._api(expr, [self.target], **kwargs))
+        if self.target.kind == "ssh":
+            transport = self._ssh_transport()
+            kwargs["transport_factory"] = lambda _target: transport
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+        results: list[Any] = self._loop.run_until_complete(self._api(expr, [self.target], **kwargs))
         result = results[0]
         if result.error:
             raise SubstitutionError(self._message(result.error, result.error_kind or "error"))
         return list(result.answers)
+
+    def _ssh_transport(self) -> _RunScopedSSH:
+        if self._transport is None:
+            t = self.target
+            # the same arguments bigfix-remote-client-relevance's default
+            # transport factory gives an ssh Target
+            self._transport = _RunScopedSSH(
+                t.name,
+                user=t.user,
+                become=bool(t.become),
+                target=t.platform,
+                verify_host_key=t.verify_host_key,
+                arch=t.arch,
+                connection_factory=self._connection_factory,
+            )
+        return self._transport
+
+    def close(self) -> None:
+        """Close the run's SSH connection and event loop. Safe to call again."""
+        loop, self._loop = self._loop, None
+        transport, self._transport = self._transport, None
+        if loop is None:
+            return
+        try:
+            if transport is not None:
+                loop.run_until_complete(
+                    asyncio.wait_for(transport.close_for_run(), CLOSE_TIMEOUT_S)
+                )
+        except Exception as e:  # noqa: BLE001 - a run that produced its answers must not fail here
+            logger.debug("closing the qna connection: %r", e)
+        finally:
+            loop.close()
 
     def _message(self, error: str, kind: str) -> str:
         message = error if kind == "relevance" else f"{kind}: {error}"

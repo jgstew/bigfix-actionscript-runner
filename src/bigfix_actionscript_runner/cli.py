@@ -44,6 +44,13 @@ def build_evaluator(
     return QnaEvaluator(target, timeout_s=timeout_s, overrides=overrides)
 
 
+def _close(evaluate: Evaluator) -> None:
+    """Close the evaluator's connection, if it holds one (the --ssh evaluator does)."""
+    close = getattr(evaluate, "close", None)
+    if close is not None:
+        close()
+
+
 def build_host(ssh: str | None, become: bool = False) -> Host:
     """Where the action runs: this machine, or the --ssh target."""
     if ssh is None:
@@ -303,6 +310,7 @@ def simulate(
     try:
         host = build_host(ssh, become)
     except HostError as e:
+        _close(evaluate)
         _fail(as_json, f"Can't reach {target}: {e}")
     try:
         sandbox = _make_sandbox(
@@ -328,6 +336,7 @@ def simulate(
             host.delete_tree(sandbox.root)  # a temporary sandbox nothing ran in
     finally:
         host.close()
+        _close(evaluate)
     if as_json:
         print(json.dumps(_payload(action, target, sandbox, pre, rel, report), indent=2))
     else:

@@ -647,3 +647,27 @@ def test_plain_actionscript_has_no_relevance_to_check(tmp_path, fake):
     )
     assert r.exit_code == 0
     assert "Relevant" not in r.output and "Not relevant" not in r.output
+
+
+class ClosableEvaluator:
+    """An evaluator holding a connection, as the real one does for --ssh."""
+
+    def __init__(self, fail=False):
+        self.fail, self.closed = fail, 0
+
+    def __call__(self, expr):
+        if self.fail:
+            raise SubstitutionError("boom")
+        return ["x"]
+
+    def close(self):
+        self.closed += 1
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["completed", "failed"])
+def test_the_evaluator_is_closed_when_the_run_ends(tmp_path, monkeypatch, fail):
+    ev = ClosableEvaluator(fail=fail)
+    monkeypatch.setattr(cli, "build_evaluator", lambda *a, **k: ev)
+    script = write(tmp_path, "a.bas", 'parameter "p" = "{name of operating system}"\n')
+    runner.invoke(cli.app, [str(script), "--sandbox", str(tmp_path / "sb")])
+    assert ev.closed == 1
