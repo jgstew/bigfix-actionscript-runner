@@ -494,7 +494,7 @@ def _uses_computer_id(action: LoadedAction) -> bool:
     return any(_COMPUTER_ID.search(t) for t in (action.script, *action.relevance))
 
 
-_COMPUTER_ID = re.compile(r"\bcomputer\s+id\b", re.IGNORECASE)
+_COMPUTER_ID = re.compile(r"\bcomputer\s+ids?\b", re.IGNORECASE)
 
 
 def _payload(

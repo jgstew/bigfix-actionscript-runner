@@ -351,7 +351,7 @@ class _Simulator:
                 return True
         if (
             isinstance(node, Reference)
-            and node.phrase == "computer id"
+            and node.phrase in ("computer id", "computer ids")
             and node.index is None
             and ctx.computer_id is not None
         ):

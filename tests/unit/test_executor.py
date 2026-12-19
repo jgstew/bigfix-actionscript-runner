@@ -1168,3 +1168,18 @@ def test_a_long_line_is_shortened_in_progress(tmp_path):
     _, s = sim(tmp_path, progress=seen.append)
     s.run('parameter "a" = "' + "x" * 300 + '"\n')
     assert len(seen) == 1 and len(seen[0]) <= 130 and seen[0].endswith("...")
+
+
+def test_a_failing_progress_callback_does_not_stop_the_run(tmp_path):
+    def broken(message):
+        raise BrokenPipeError("stderr went away")
+
+    _, s = sim(tmp_path, progress=broken)
+    assert s.run('parameter "a" = "1"\n').status == "completed"
+
+
+def test_a_multi_line_relevance_is_one_progress_line(tmp_path):
+    seen: list[str] = []
+    _, s = sim(tmp_path, {"true\nand true": "True"}, progress=seen.append)
+    s.evaluate_relevance(["true\nand true"])
+    assert seen == ["relevance: true and true"]

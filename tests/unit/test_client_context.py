@@ -285,3 +285,7 @@ def test_the_absent_objects_are_exactly_what_qna_had_no_object_for():
         detail.split(":")[0] for _sig, outcome, detail in _dump_rows() if outcome == "no-object"
     }
     assert absent - set(NO_CONTEXT_INSPECTORS) == set(NO_OBJECT_GLOBALS)
+
+
+def test_computer_ids_plural_is_simulated_too():
+    assert text("computer ids", ctx(computer_id=7)) == "7"

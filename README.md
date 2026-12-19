@@ -126,7 +126,7 @@ Completed
 | `--no-preflight` | Skip the preflight checks. |
 | `--sandbox DIR` | Sandbox folder on the target (default: a new temporary folder there, kept afterwards). |
 | `--json` | A JSON report instead of the text trace. |
-| `--quiet` | No progress on stderr. By default, when stderr is a terminal, each step is named there as it starts (baseline expressions, relevance, prefetches, then each line), so a slow or stuck step shows where it is; stdout still gets only the trace or the JSON at the end. |
+| `--quiet` | No progress on stderr. By default, when stderr is a terminal, each step is named there as it starts (the item's relevance, baseline expressions, prefetches, then each line, a skipped one included), so a slow or stuck step shows where it is; stdout still gets only the trace or the JSON at the end. |
 | `--timeout S` | Seconds per relevance evaluation (default 60). |
 | `--qna-version SPEC` | Download and use this `qna`, a stream (`11.0`) or an exact version (`11.0.7.61`), even where one is installed; also over `--ssh`. Default: the installed `qna`, else (for a local run) a downloaded 11.0. |
 | `--no-qna-download` | Use only an installed `qna`; never download one. |
@@ -269,8 +269,9 @@ its step, and the trace notes where the value differs from the baseline:
 ```
 
 Some inspectors exist only in a running BigFix client, so `qna` answers
-"No inspector context" (for example `last command time of client`). Give such an expression an answer with `--set`, which matches the
-whole expression as written in the action.
+"No inspector context" (for example `last command time of client`). Give
+such an expression an answer with `--set`, which matches the whole
+expression as written in the action.
 
 An action gets the answers of the machine it runs on: a Linux task run on a
 Mac gets the Mac's answers (its Linux `if` conditions are false, so
