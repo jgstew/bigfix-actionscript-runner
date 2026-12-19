@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -287,6 +288,13 @@ def simulate(
         ),
     ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Print a JSON report")] = False,
+    quiet: Annotated[
+        bool,
+        typer.Option(
+            "--quiet",
+            help="No progress on stderr (shown by default when stderr is a terminal)",
+        ),
+    ] = False,
     timeout: Annotated[float, typer.Option(help="Seconds per relevance evaluation")] = 60.0,
     qna_version: Annotated[
         str | None,
@@ -386,6 +394,7 @@ def simulate(
             execute=execute,
             assumed_exit_code=exit_code,
             computer_id=computer_id,
+            progress=None if quiet or not _stderr_is_a_terminal() else _show_progress,
             downloader=None if no_download else AUTO,
             baseline=not no_baseline,
             overrides=overrides,
@@ -469,6 +478,15 @@ def _make_sandbox(
         return Sandbox(root, host=host, mode="client" if execute else "full")
     except HostError as e:
         _fail(as_json, f"Can't set up the sandbox on {target}: {e}")
+
+
+def _stderr_is_a_terminal() -> bool:
+    return sys.stderr.isatty()
+
+
+def _show_progress(message: str) -> None:
+    # stderr: stdout is the trace or the --json payload, written at the end
+    typer.echo(message, err=True)
 
 
 def _uses_computer_id(action: LoadedAction) -> bool:
