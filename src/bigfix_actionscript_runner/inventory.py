@@ -12,8 +12,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from bigfix_remote_client_relevance import InventoryError, Target, load_inventory
-from bigfix_remote_client_relevance.inventory_paths import find_inventory_path
+from bigfix_remote_client_relevance import (
+    InventoryError,
+    Target,
+    find_inventory_path,
+    load_inventory,
+)
 
 
 class InventoryChoiceError(Exception):
