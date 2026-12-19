@@ -42,13 +42,21 @@ def fake(monkeypatch):
     record = {"built": None, "builds": [], "calls": []}
 
     def build_evaluator(
-        ssh, timeout_s, overrides, become=None, qna_version=None, qna_download=True
+        ssh,
+        timeout_s,
+        overrides,
+        become=None,
+        qna_version=None,
+        qna_download=True,
+        qna_fallback=None,
     ):
         built = {"ssh": ssh, "timeout_s": timeout_s, "overrides": overrides}
         if become is not None:
             built["become"] = become
         if qna_version is not None:
             built["qna_version"] = qna_version
+        if qna_fallback is not None:
+            built["qna_fallback"] = qna_fallback
         if not qna_download:
             built["qna_download"] = qna_download
         record["builds"].append(built)
@@ -684,3 +692,101 @@ def test_the_evaluator_is_closed_when_the_target_cant_be_reached(tmp_path, monke
     script = write(tmp_path, "a.bas", 'parameter "p" = "x"\n')
     r = runner.invoke(cli.app, [str(script), "--ssh", "u@h"])
     assert r.exit_code == 2 and ev.closed == 1
+
+
+# -- --host NAME from the inventory (#51 part 3) -------------------------------------
+
+INVENTORY = """
+[defaults]
+user = "admin"
+qna_version = "11.0"
+[hosts.mac-test]
+become = true
+platform = "macos"
+[hosts.win-test]
+platform = "windows"
+become = true
+verify_host_key = false
+[hosts.here]
+transport = "local"
+[hosts.multi-test]
+qna_version = ["11.0", "10.0"]
+[hosts.box-test]
+transport = "container"
+image = "debian:12"
+"""
+
+
+@pytest.fixture
+def inventory(tmp_path, monkeypatch):
+    from bigfix_actionscript_runner import inventory as inv
+
+    path = tmp_path / "remote_clients.toml"
+    path.write_text(INVENTORY)
+    monkeypatch.setattr(
+        cli, "host_choice", lambda name, **kw: inv.host_choice(name, find=lambda: path, **kw)
+    )
+
+
+def test_host_takes_the_target_from_the_inventory(tmp_path, fake, inventory):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--host", "mac-test"])
+    assert r.exit_code == 0, r.output
+    assert fake["hosts"] == [{"ssh": "admin@mac-test", "become": True}]
+    # the installed qna first, the inventory's qna_version if that can't be used
+    assert fake["built"] == {
+        "ssh": "admin@mac-test",
+        "timeout_s": 60.0,
+        "overrides": {},
+        "become": True,
+        "qna_fallback": "11.0",
+    }
+
+
+def test_host_windows_gets_no_become_and_a_host_key_note(tmp_path, fake, inventory):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--host", "win-test"])
+    assert r.exit_code == 0, r.output
+    assert fake["hosts"] == [{"ssh": "admin@win-test", "become": False}]
+    assert "host keys are always checked" in r.stderr
+
+
+def test_host_local_is_this_machine(tmp_path, fake, inventory):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--host", "here"])
+    assert r.exit_code == 0, r.output
+    assert fake["hosts"] == [{"ssh": None, "become": False}]
+    assert fake["built"]["qna_fallback"] == "11.0"
+
+
+@pytest.mark.parametrize(
+    "flags, expected",
+    [
+        (["--qna-version", "11.0.7.61"], {"qna_version": "11.0.7.61"}),
+        (["--no-qna-download"], {"qna_download": False}),
+    ],
+)
+def test_qna_flags_on_the_command_line_win_over_the_inventory(
+    tmp_path, fake, inventory, flags, expected
+):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--host", "mac-test", *flags])
+    assert r.exit_code == 0, r.output
+    assert "qna_fallback" not in fake["built"]
+    assert expected.items() <= fake["built"].items()
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--host", "mac-test", "--ssh", "u@h"], "--host and --ssh contradict each other"),
+        (["--host", "nope"], "no host 'nope'"),
+        (["--host", "box-test"], "needs a shell and a filesystem"),
+        (["--host", "multi-test"], "one qna version per run"),
+    ],
+)
+def test_host_usage_errors(tmp_path, fake, inventory, args, message):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), *args])
+    assert r.exit_code == 2
+    assert message in r.output
+
+
+def test_a_host_listing_several_qna_versions_runs_with_a_qna_flag(tmp_path, fake, inventory):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--host", "multi-test", "--no-qna-download"])
+    assert r.exit_code == 0, r.output

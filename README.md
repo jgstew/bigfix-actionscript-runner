@@ -70,6 +70,8 @@ Releases after 0.2.1 are signed three ways. 0.2.1 has the checksums only.
 bigfix-actionscript-runner task.bes
 # dry run on a Mac test machine (qna needs root there)
 bigfix-actionscript-runner task.bes --ssh admin@mac-test --become
+# the same, with the user and become taken from remote_clients.toml (see --host)
+bigfix-actionscript-runner task.bes --host mac-test
 # really run it on a Windows test machine; only the client folders are sandboxed
 bigfix-actionscript-runner task.bes --ssh admin@win-test --execute
 # dry run in a Linux container with no BES Client: qna 11.0 is downloaded (and cached)
@@ -109,6 +111,7 @@ Completed
 |---|---|
 | `--action ID` | Which action of a Fixlet/Task (default: the DefaultAction). |
 | `--ssh USER@HOST` | Run on that machine over SSH: relevance, sandbox, file commands and commands. |
+| `--host NAME` | Run on host `NAME` from [bigfix-remote-client-relevance's inventory](https://github.com/jgstew/bigfix-remote-client-relevance#inventory), `remote_clients.toml`: an `ssh` host becomes `--ssh USER@NAME` (plus `--become` when the host has `become = true` and isn't Windows), a `local` host is this machine. The host's `qna_version` is the `qna` to download when the target's installed `qna` is missing or fails; `--qna-version` or `--no-qna-download` replaces it. Hosts of other transports (container, fastquery, online_evaluator) can't be used: the runner needs a shell and a filesystem. Host keys are always checked against `~/.ssh/known_hosts`, whatever `verify_host_key` says; set a port or key in `~/.ssh/config`. Not with `--ssh`. |
 | `--become` | On a macOS/Linux `--ssh` target, run `qna`, file commands and commands under `sudo -n` (a client runs actions as root; macOS `qna` needs it). Needs passwordless sudo. Only with `--ssh`. |
 | `--execute` | Really run the action: commands run, and paths outside the client folders are the real ones. |
 | `--no-sandbox` | With `--execute`: use the real client's folders as well. Needs `--site`. |

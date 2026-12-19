@@ -41,9 +41,9 @@ files on the target, so only point them at test machines.
 
 ## Running against the inventory's machines
 
-The runner takes one target per run: `--ssh [USER@]HOST`, or none for this
-machine. It doesn't read an inventory, but the user's test machines are
-listed in the one
+The runner takes one target per run: `--host NAME` (a host from the
+inventory below), `--ssh [USER@]HOST`, or none for this machine. The user's
+test machines are listed in the one
 [bigfix-remote-client-relevance](https://github.com/jgstew/bigfix-remote-client-relevance#inventory)
 uses: `remote_clients.toml`, the first found of
 
@@ -56,7 +56,8 @@ It's the user's own config, outside this repo: read it, but don't edit it
 or copy its host names into the repo (tests and docs use placeholders like
 `admin@mac-test`).
 
-Each `[hosts.NAME]` table maps to runner flags like this; `[defaults]` keys
+`--host NAME` reads it with the library's loader and applies the mapping
+below for you. Each `[hosts.NAME]` table maps to runner flags like this; `[defaults]` keys
 apply to every host unless the host sets its own:
 
 | `transport` | Runner flags |
@@ -66,27 +67,25 @@ apply to every host unless the host sets its own:
 | `container`, `fastquery`, `online_evaluator` | not usable: the runner needs a shell and a filesystem on the target, not just a relevance evaluator |
 
 Other keys:
-- **`qna_version`:** ignored. The runner uses whatever qna is installed on the target.
+- **`qna_version`:** with `--host`, the fallback: the runner uses the target's
+  installed qna (it matches the client there) and downloads this version only
+  when none is installed or the installed one fails. A list of versions is
+  refused (one qna per run). `--ssh` ignores the inventory entirely.
 - **`platform`/`arch`:** only tell you which `.bes` fits the machine, such as a
   Windows Task for a Windows host.
 - **Port and key:** the runner has no flags for these, so set them in
   `~/.ssh/config`. Host keys are always checked against `~/.ssh/known_hosts`,
   even for a host with `verify_host_key = false` in the inventory.
 
-List the SSH hosts as runner flags (needs Python 3.11+ for `tomllib`, so use
-`uv run`):
+List the hosts and their platforms, to pick a NAME for the `.bes` at hand
+(the library's own loader, so `[defaults]` apply as they do for `--host`):
 
 ```bash
 uv run python - <<'EOF'
-import tomllib, pathlib
-inv = tomllib.loads(pathlib.Path("~/.bigfix/remote_clients.toml").expanduser().read_text())
-d = inv.get("defaults", {})
-for name, h in inv.get("hosts", {}).items():
-    h = {**d, **h}  # a host's own keys win over [defaults]
-    if h.get("transport", "ssh") == "ssh":  # ssh is the inventory's default transport
-        user = f"{h['user']}@" if h.get("user") else ""
-        become = " --become" if h.get("become") and h.get("platform") != "windows" else ""
-        print(f"{name}: --ssh {user}{name}{become}  # {h.get('platform', '?')}/{h.get('arch', '?')}")
+from bigfix_remote_client_relevance import load_inventory
+from bigfix_remote_client_relevance.inventory_paths import find_inventory_path
+for t in load_inventory(find_inventory_path()):
+    print(f"{t.name}: {t.kind} {t.platform or '?'}/{t.arch or '?'} become={t.become}")
 EOF
 ```
 
@@ -95,8 +94,8 @@ the sandbox, and add `--execute` only when the user asks for it, since these
 are real machines:
 
 ```bash
-uv run bigfix-actionscript-runner path/to/task.bes --ssh admin@mac-test --become
-uv run bigfix-actionscript-runner path/to/task.bes --ssh admin@win-test
+uv run bigfix-actionscript-runner path/to/task.bes --host mac-test
+uv run bigfix-actionscript-runner path/to/task.bes --host win-test
 ```
 
 The SSH-marked tests take the same values from the environment:

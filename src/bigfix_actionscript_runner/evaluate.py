@@ -68,6 +68,7 @@ def make_target(
     *,
     qna_version: str | None = None,
     qna_download: bool = True,
+    default_qna_version: str = DEFAULT_QNA_VERSION,
     find_qna: Callable[[], str | None] = find_qna_path,
     platform_of: Callable[[], str | None] = local_platform,
 ) -> Target:
@@ -80,7 +81,7 @@ def make_target(
     bigfix-remote-client-relevance download and use that qna, even where one is
     installed. Without it, a local target uses the installed qna, which matches
     the real client on this machine; with none installed (a container, a CI job)
-    it downloads DEFAULT_QNA_VERSION unless `qna_download` is False. An SSH
+    it downloads `default_qna_version` unless `qna_download` is False. An SSH
     target's installed qna can't be seen from here, so it gets no such default.
     """
     if ssh is not None:
@@ -93,8 +94,8 @@ def make_target(
             qna_version=qna_version,
         )
     if qna_version is None and qna_download and find_qna() is None:
-        logger.info("no installed qna; using a downloaded qna %s", DEFAULT_QNA_VERSION)
-        qna_version = DEFAULT_QNA_VERSION
+        logger.info("no installed qna; using a downloaded qna %s", default_qna_version)
+        qna_version = default_qna_version
     # the platform only picks which build to download
     platform = platform_of() if qna_version is not None else None
     return Target(kind="local", name="local", qna_version=qna_version, platform=platform)
@@ -217,6 +218,11 @@ class CachedQnaResolver:
         return None
 
 
+# bigfix-remote-client-relevance's error kinds that mean the qna itself can't
+# be used (none installed, provisioning failed, or qna failed to run), as
+# opposed to a relevance error or an unreachable target.
+_INSTALLED_QNA_FAILED = frozenset({"bootstrap", "qna"})
+
 # Closing the run's SSH transport is best effort, like any cleanup.
 CLOSE_TIMEOUT_S = 10.0
 
@@ -278,12 +284,17 @@ class QnaEvaluator:
         overrides: Mapping[str, str] | None = None,
         api: Api = evaluate_client_relevance,
         connection_factory: ConnectionFactory | None = None,
+        fallback_qna_version: str | None = None,
     ) -> None:
         self.target = target
         self.timeout_s = timeout_s
         self.overrides = dict(overrides or {})
         self._api = api
         self._connection_factory = connection_factory
+        # The installed qna matches the target's client, so it goes first; this
+        # downloaded one is used once that is missing or fails (--host's
+        # inventory qna_version).
+        self._fallback = fallback_qna_version if target.qna_version is None else None
         # Made on first use: an asyncssh connection belongs to the loop it was
         # opened on, so the run keeps one loop rather than asyncio.run per call.
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -297,6 +308,23 @@ class QnaEvaluator:
             return [self.overrides[expr]]
         self.calls += 1
         result = self._evaluate(expr)
+        if result.error and self._fallback and result.error_kind in _INSTALLED_QNA_FAILED:
+            installed_error, version = result.error, self._fallback
+            self._fallback = None
+            logger.warning(
+                "the installed qna on %s can't be used (%s); using qna %s instead",
+                self.target.name,
+                installed_error,
+                version,
+            )
+            self.target = dataclasses.replace(self.target, qna_version=version)
+            self._resolver = CachedQnaResolver()
+            result = self._evaluate(expr)
+            if result.error:
+                raise SubstitutionError(
+                    self._message(result.error, result.error_kind or "error")
+                    + f" (after the installed qna failed: {installed_error})"
+                )
         if result.error:
             raise SubstitutionError(self._message(result.error, result.error_kind or "error"))
         return list(result.answers)

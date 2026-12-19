@@ -122,6 +122,13 @@ def test_local_target_without_installed_qna_downloads_the_default_version():
     assert t.qna_version == DEFAULT_QNA_VERSION == "11.0"
 
 
+def test_local_target_without_installed_qna_downloads_the_inventory_version():
+    """--host for a local inventory host: its qna_version replaces the default."""
+    t = make_target(find_qna=lambda: None, default_qna_version="10.0")
+    assert t.qna_version == "10.0"
+    assert make_target(find_qna=lambda: "/q", default_qna_version="10.0").qna_version is None
+
+
 def test_local_target_with_installed_qna_uses_it():
     """An installed qna matches the real client on this machine, so it wins."""
     t = make_target(find_qna=lambda: "/opt/BESClient/bin/qna")
@@ -506,3 +513,66 @@ def test_a_local_target_still_uses_the_api_as_before():
     ev("a")
     assert "transport_factory" not in calls[0][2]
     ev.close()
+
+
+# -- installed qna first, then the inventory's qna_version (--host, #51 part 3) ------
+
+
+def scripted_api(results, calls):
+    """Answers each call with the next (answers, error, error_kind)."""
+
+    async def evaluate_client_relevance(expr, targets, **kw):
+        calls.append((expr, targets[0], kw))
+        answers, error, kind = results.pop(0)
+        return [SimpleNamespace(answers=answers, error=error, error_kind=kind)]
+
+    return evaluate_client_relevance
+
+
+SSH = Target(kind="ssh", name="mac-test", user="admin")
+
+
+@pytest.mark.parametrize(
+    "error, kind",
+    [
+        ("no qna binary found on mac-test; pass qna_path or a qna version", "bootstrap"),
+        ("qna exited 139 with no output", "qna"),
+    ],
+)
+def test_the_fallback_qna_is_used_when_the_installed_one_is_missing_or_fails(error, kind, caplog):
+    calls = []
+    api = scripted_api([([], error, kind), (["2"], None, None), (["3"], None, None)], calls)
+    ev = QnaEvaluator(SSH, fallback_qna_version="11.0", api=api)
+    with caplog.at_level("WARNING"):
+        assert ev("1 + 1") == ["2"]
+    assert calls[0][1].qna_version is None  # the installed qna first
+    assert calls[1][1].qna_version == "11.0"  # then the fallback
+    assert isinstance(calls[1][2]["resolver"], CachedQnaResolver)
+    assert ev("2 + 1") == ["3"]
+    assert calls[2][1].qna_version == "11.0"  # and for the rest of the run
+    assert len(caplog.records) == 1 and "11.0" in caplog.records[0].getMessage()
+
+
+def test_a_relevance_error_is_not_a_reason_to_fall_back():
+    calls = []
+    api = scripted_api([([], "The operator x is not defined.", "relevance")], calls)
+    ev = QnaEvaluator(SSH, fallback_qna_version="11.0", api=api)
+    with pytest.raises(SubstitutionError, match="not defined"):
+        ev("x")
+    assert len(calls) == 1
+
+
+def test_when_the_fallback_fails_too_both_reasons_are_given():
+    calls = []
+    results = [([], "no qna binary found", "bootstrap"), ([], "could not download", "resolve")]
+    ev = QnaEvaluator(SSH, fallback_qna_version="11.0", api=scripted_api(results, calls))
+    with pytest.raises(SubstitutionError, match=r"could not download.*no qna binary found"):
+        ev("1 + 1")
+
+
+def test_without_a_fallback_the_installed_qnas_error_stands():
+    calls = []
+    api = scripted_api([([], "no qna binary found", "bootstrap")], calls)
+    with pytest.raises(SubstitutionError, match="no qna binary found"):
+        QnaEvaluator(SSH, api=api)("1 + 1")
+    assert len(calls) == 1
