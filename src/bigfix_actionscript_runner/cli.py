@@ -1,6 +1,7 @@
 """bigfix-actionscript-runner: dry-run the ActionScript in a .bes (or plain) file."""
 
 import json
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -109,9 +110,12 @@ def _print_text(
     relevance: list[dict[str, str]] | None,
     report: Report | None,
     force: bool = False,
+    computer_id: int = 1,
 ) -> None:
     print(f"{action.title}" + (f"  [{action.action_id}]" if action.action_id else ""))
     print(f"Target: {target}")
+    if _uses_computer_id(action):
+        print(f"Computer ID: {computer_id} (simulated; --computer-id N to change it)")
     if sandbox is not None:
         print(_sandbox_line(sandbox))
     if sandbox is not None and sandbox.mode != "full":
@@ -244,6 +248,14 @@ def simulate(
     exit_code: Annotated[
         int, typer.Option(help="Exit code assumed for wait commands that aren't run")
     ] = 0,
+    computer_id: Annotated[
+        int,
+        typer.Option(
+            "--computer-id",
+            metavar="N",
+            help="The simulated `computer id` (a real client's comes from its server)",
+        ),
+    ] = 1,
     no_download: Annotated[
         bool,
         typer.Option("--no-download", help="Placeholder files instead of downloading prefetches"),
@@ -335,9 +347,13 @@ def simulate(
     if pre is not None and pre.errors:
         sandbox = None
         if as_json:
-            print(json.dumps(_payload(action, target, sandbox, pre, None, None), indent=2))
+            print(
+                json.dumps(
+                    _payload(action, target, sandbox, pre, None, None, computer_id), indent=2
+                )
+            )
         else:
-            _print_text(action, target, sandbox, pre, None, None)
+            _print_text(action, target, sandbox, pre, None, None, computer_id=computer_id)
             print("\nPreflight found errors; nothing was run (use --no-preflight to run anyway).")
         raise typer.Exit(EXIT_PREFLIGHT)
 
@@ -369,6 +385,7 @@ def simulate(
             params=params,
             execute=execute,
             assumed_exit_code=exit_code,
+            computer_id=computer_id,
             downloader=None if no_download else AUTO,
             baseline=not no_baseline,
             overrides=overrides,
@@ -384,9 +401,11 @@ def simulate(
         host.close()
         _close(evaluate)
     if as_json:
-        print(json.dumps(_payload(action, target, sandbox, pre, rel, report), indent=2))
+        print(
+            json.dumps(_payload(action, target, sandbox, pre, rel, report, computer_id), indent=2)
+        )
     else:
-        _print_text(action, target, sandbox, pre, rel, report, force)
+        _print_text(action, target, sandbox, pre, rel, report, force, computer_id)
     if report is None:
         raise typer.Exit(EXIT_NOT_RELEVANT)
     raise typer.Exit(EXIT_FAILED if report.status == "failed" else EXIT_OK)
@@ -452,6 +471,14 @@ def _make_sandbox(
         _fail(as_json, f"Can't set up the sandbox on {target}: {e}")
 
 
+def _uses_computer_id(action: LoadedAction) -> bool:
+    # only a hint for the trace header, so a plain text search is enough
+    return any(_COMPUTER_ID.search(t) for t in (action.script, *action.relevance))
+
+
+_COMPUTER_ID = re.compile(r"\bcomputer\s+id\b", re.IGNORECASE)
+
+
 def _payload(
     action: LoadedAction,
     target: str,
@@ -459,11 +486,13 @@ def _payload(
     pre: PreflightResult | None,
     relevance: list[dict[str, str]] | None,
     report: Report | None,
+    computer_id: int = 1,
 ) -> dict[str, object]:
     return {
         "title": action.title,
         "action": action.action_id,
         "target": target,
+        "computer_id": computer_id,
         "sandbox": sandbox.root if sandbox else None,
         "sandbox_mode": sandbox.mode if sandbox else None,
         "preflight": asdict(pre) if pre is not None else None,

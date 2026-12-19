@@ -140,6 +140,8 @@ class ClientContext:
     parameters: Mapping[str, str] = field(default_factory=dict)
     """Every parameter that is set; any other name does not exist."""
     action_id: int | None = None
+    computer_id: int | None = None
+    """``computer id``: a running client's ID from its server; a simulated one here."""
     exit_code: int | None = None
     """The exit code of the action's last ``wait`` (or ``run``)."""
     site_folder: str | None = None
@@ -347,6 +349,14 @@ class _Simulator:
             ):
                 self._replace(node, _object("folder", prop, ctx.data_folder))
                 return True
+        if (
+            isinstance(node, Reference)
+            and node.phrase == "computer id"
+            and node.index is None
+            and ctx.computer_id is not None
+        ):
+            self._replace(node, _integer(ctx.computer_id))
+            return True
         if (
             isinstance(node, Reference)
             and node.phrase in ("download folder", "download folders")

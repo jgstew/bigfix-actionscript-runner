@@ -109,6 +109,20 @@ def test_unknown_action_values_are_left_and_reported():
     assert len(result.unresolved) == 1
 
 
+def test_computer_id_is_simulated_inside_a_larger_expression():
+    """#29: the rest of the expression is still qna's."""
+    assert text('"/logs/" & computer id as string & ".log"', ctx(computer_id=1)) == (
+        '"/logs/" & 1 as string & ".log"'
+    )
+    assert text("(computer id) = 7", ctx(computer_id=7)) == "(7) = 7"
+
+
+def test_computer_id_without_a_value_is_left_and_reported():
+    result = simulate("computer id", ctx())
+    assert result.text == "computer id"
+    assert len(result.unresolved) == 1
+
+
 # -- folders ------------------------------------------------------------------
 
 

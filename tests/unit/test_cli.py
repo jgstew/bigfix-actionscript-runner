@@ -790,3 +790,22 @@ def test_host_usage_errors(tmp_path, fake, inventory, args, message):
 def test_a_host_listing_several_qna_versions_runs_with_a_qna_flag(tmp_path, fake, inventory):
     r = runner.invoke(cli.app, [str(write(tmp_path)), "--host", "multi-test", "--no-qna-download"])
     assert r.exit_code == 0, r.output
+
+
+# -- computer id (#29) -----------------------------------------------------------------
+
+
+def test_computer_id_is_simulated_and_reported(tmp_path, fake):
+    script = write(tmp_path, "c.bas", 'parameter "c" = "{computer id}"\n')
+    r = runner.invoke(cli.app, [str(script), "--json"])
+    assert json.loads(r.output)["computer_id"] == 1
+    assert "1" in fake["calls"]
+    r = runner.invoke(cli.app, [str(script), "--computer-id", "1234567"])
+    assert "1234567" in fake["calls"]
+    assert "Computer ID: 1234567 (simulated" in r.output
+
+
+def test_the_computer_id_line_is_left_out_when_the_action_does_not_use_it(tmp_path, fake):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--sandbox", str(tmp_path / "sb")])
+    assert r.exit_code == 0, r.output
+    assert "Computer ID" not in r.output
