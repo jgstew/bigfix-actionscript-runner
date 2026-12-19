@@ -50,6 +50,14 @@ def test_id_and_exit_code_of_action():
     assert rewrite("exit code of action = 0", ctx(exit_code=3)) == "3 = 0"
 
 
+def test_computer_id_is_the_simulated_one():
+    assert rewrite("computer id as string", ctx()) == "1 as string"
+    assert rewrite("computer id", ctx(computer_id=42)) == "42"
+    # the regex fallback too, for an expression the analyzer can't parse
+    assert rewrite("computer id &", ctx(computer_id=42)) == "42 &"
+    assert rewrite('"computer id" &', ctx(computer_id=42)) == '"computer id" &'
+
+
 def test_site_folders():
     assert rewrite('pathname of folder "__Download" of client folder of current site', ctx()) == (
         'pathname of folder "__Download" of folder "/sb/site"'

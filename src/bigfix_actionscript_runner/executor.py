@@ -167,6 +167,7 @@ class Simulator:
         execute: bool = False,
         assumed_exit_code: int = 0,
         action_id: int = 1,
+        computer_id: int = 1,
         runner: Runner | None = None,
         downloader: Downloader | None = AUTO,
         baseline: bool = False,
@@ -188,6 +189,7 @@ class Simulator:
         self.exit_code = assumed_exit_code
         self.assumed_exit_code = assumed_exit_code
         self.action_id = action_id
+        self.computer_id = computer_id
         self.runner: Runner = runner if runner is not None else self.host.run
         self.downloader = downloader
         self._override: dict[str, str] | None = None
@@ -209,6 +211,7 @@ class Simulator:
         return ActionContext(
             parameters={**self.builtin_params, **self.given_params, **self.parameters},
             action_id=self.action_id,
+            computer_id=self.computer_id,
             exit_code=self.exit_code,
             site_folder=self.sandbox.site,
             data_folder=self.sandbox.data,

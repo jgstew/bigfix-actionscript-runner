@@ -76,6 +76,17 @@ def test_parameter_cannot_be_redefined(tmp_path):
     assert "already" in r.message
 
 
+def test_computer_id_defaults_to_1_and_can_be_set(tmp_path):
+    calls: list[str] = []
+    _, s = sim(tmp_path, {"1 as string": "1"}, calls)
+    assert s.run('parameter "c" = "{computer id as string}"\n').status == "completed"
+    assert s.parameters["c"] == "1"
+    calls.clear()
+    _, s = sim(tmp_path, {"1234567 as string": "1234567"}, calls, computer_id=1234567)
+    assert s.run('parameter "c" = "{computer id as string}"\n').status == "completed"
+    assert calls == ["1234567 as string"]
+
+
 def test_action_parameter_query_uses_given_value_then_default(tmp_path):
     _, s = sim(tmp_path, params={"given": "from-cli"})
     r = s.run(

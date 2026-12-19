@@ -1,7 +1,7 @@
 """Rewrite action-only inspectors so qna (which has no action) can evaluate.
 
 `parameter "x"` becomes a string literal, `exists parameter "x"` true or
-false, `id of action` / `exit code of action` numbers, and the client data
+false, `id of action` / `exit code of action` / `computer id` numbers, and the client data
 folder, the current site's client folder and the download folder point into
 the sandbox. The work is client_context's, on the analyzer's parse tree; the
 regexes below are only the fallback for an expression the analyzer can't
@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 class ActionContext:
     parameters: dict[str, str] = field(default_factory=dict)
     action_id: int = 0
+    # a client's ID comes from its server; 1 makes a path or file name built from it work
+    computer_id: int = 1
     exit_code: int = 0
     site_folder: str = ""
     data_folder: str = ""
@@ -35,6 +37,7 @@ _ACTION = r"of\s+(?:active\s+)?action\b"
 _PARAMETER = re.compile(rf'\bparameter\s+"([^"]*)"(?:\s+{_ACTION})?', re.IGNORECASE)
 _ID = re.compile(rf"\bid\s+{_ACTION}", re.IGNORECASE)
 # the plural is the same number: the simulator tracks the last wait's code
+_COMPUTER_ID = re.compile(r"\bcomputer\s+id\b", re.IGNORECASE)
 _EXIT = re.compile(rf"\bexit\s+codes?\s+{_ACTION}", re.IGNORECASE)
 _SITE = re.compile(r"\bclient\s+folder(s?)\s+of\s+current\s+site\b", re.IGNORECASE)
 _DATA = re.compile(r"\bdata\s+folder(s?)\s+of\s+client\b", re.IGNORECASE)
@@ -47,6 +50,7 @@ def _rewrite_code(code: str, ctx: ActionContext, folders: bool) -> str:
 
     code = _PARAMETER.sub(parameter, code)
     code = _ID.sub(str(ctx.action_id), code)
+    code = _COMPUTER_ID.sub(str(ctx.computer_id), code)
     code = _EXIT.sub(str(ctx.exit_code), code)
     if folders:
         code = _SITE.sub(lambda m: f"folder{m.group(1)} {relevance_string(ctx.site_folder)}", code)
@@ -65,6 +69,7 @@ def rewrite(expr: str, ctx: ActionContext, *, folders: bool = True) -> str:
         ClientContext(
             parameters=ctx.parameters,
             action_id=ctx.action_id,
+            computer_id=ctx.computer_id,
             exit_code=ctx.exit_code,
             site_folder=ctx.site_folder if folders else None,
             data_folder=ctx.data_folder if folders else None,
