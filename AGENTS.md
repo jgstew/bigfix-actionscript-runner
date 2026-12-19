@@ -82,8 +82,7 @@ List the hosts and their platforms, to pick a NAME for the `.bes` at hand
 
 ```bash
 uv run python - <<'EOF'
-from bigfix_remote_client_relevance import load_inventory
-from bigfix_remote_client_relevance.inventory_paths import find_inventory_path
+from bigfix_remote_client_relevance import find_inventory_path, load_inventory
 path = find_inventory_path()  # None when there is no inventory
 for t in load_inventory(path) if path else []:
     print(f"{t.name}: {t.kind} {t.platform or '?'}/{t.arch or '?'} become={t.become}")

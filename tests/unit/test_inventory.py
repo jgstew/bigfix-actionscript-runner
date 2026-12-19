@@ -98,3 +98,20 @@ def test_an_empty_or_one_version_list_is_not_several(tmp_path, value, expected):
     """The library reads [] as the installed qna, and one version as that version."""
     toml = f"[hosts.mac-test]\nqna_version = {value}\n"
     assert choose(tmp_path, toml, "mac-test").qna_version == expected
+
+
+def test_only_public_library_names_are_imported():
+    # The library's submodules can move in any release; its root is its API.
+    import ast
+    from pathlib import Path
+
+    import bigfix_actionscript_runner.inventory as module
+
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    sources = {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and (node.module or "").startswith("bigfix_remote_client_relevance")
+    }
+    assert sources == {"bigfix_remote_client_relevance"}
