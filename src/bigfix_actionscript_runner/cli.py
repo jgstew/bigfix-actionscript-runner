@@ -10,6 +10,7 @@ import typer
 
 from .executor import Report, Simulator
 from .host import Host, HostError, LocalHost
+from .inventory import InventoryChoiceError, host_choice
 from .load import LoadedAction, LoadError, load_action
 from .prefetch import AUTO
 from .preflight import PreflightResult, preflight
@@ -28,11 +29,22 @@ def build_evaluator(
     become: bool | None = None,
     qna_version: str | None = None,
     qna_download: bool = True,
+    qna_fallback: str | None = None,
 ) -> Evaluator:
-    """The real evaluator: bigfix-remote-client-relevance, --local or over SSH."""
-    from .evaluate import QnaEvaluator, make_target
+    """The real evaluator: bigfix-remote-client-relevance, --local or over SSH.
 
-    target = make_target(ssh, become, qna_version=qna_version, qna_download=qna_download)
+    `qna_fallback` (the inventory's qna_version, for --host) is the qna to
+    download when the target's installed qna is missing or can't be used.
+    """
+    from .evaluate import DEFAULT_QNA_VERSION, QnaEvaluator, make_target
+
+    target = make_target(
+        ssh,
+        become,
+        qna_version=qna_version,
+        qna_download=qna_download,
+        default_qna_version=qna_fallback or DEFAULT_QNA_VERSION,
+    )
     if ssh is None and qna_version is None and target.qna_version is not None:
         # stderr, so stdout stays the trace or the --json payload; the first
         # run downloads it, which takes a while
@@ -41,7 +53,9 @@ def build_evaluator(
             "bigfix-remote-client-relevance (cached; --no-qna-download to turn off).",
             err=True,
         )
-    return QnaEvaluator(target, timeout_s=timeout_s, overrides=overrides)
+    return QnaEvaluator(
+        target, timeout_s=timeout_s, overrides=overrides, fallback_qna_version=qna_fallback
+    )
 
 
 def _close(evaluate: Evaluator) -> None:
@@ -176,6 +190,18 @@ def simulate(
         str | None,
         typer.Option(help="Run on USER@HOST over SSH (relevance, files, commands) instead of here"),
     ] = None,
+    host_name: Annotated[
+        str | None,
+        typer.Option(
+            "--host",
+            metavar="NAME",
+            help=(
+                "Run on host NAME from bigfix-remote-client-relevance's remote_clients.toml: "
+                "its user and become, and its qna_version as the qna to download when "
+                "the installed one is missing or fails"
+            ),
+        ),
+    ] = None,
     become: Annotated[
         bool,
         typer.Option(
@@ -271,6 +297,24 @@ def simulate(
     ] = False,
 ) -> None:
     """Simulate one action: real relevance substitution, file commands in a sandbox."""
+    qna_fallback = None
+    if host_name is not None:
+        if ssh is not None:
+            _fail(as_json, "--host and --ssh contradict each other.")
+        try:
+            choice = host_choice(
+                host_name, need_fallback=qna_version is None and not no_qna_download
+            )
+        except InventoryChoiceError as e:
+            _fail(as_json, f"--host: {e}")
+        ssh, become = choice.ssh, become or choice.become
+        qna_fallback = choice.qna_version
+        if not choice.verify_host_key:
+            typer.echo(
+                f"Note: {host_name} has verify_host_key = false in the inventory; the runner "
+                "ignores it (host keys are always checked against ~/.ssh/known_hosts).",
+                err=True,
+            )
     problem = _usage_problem(execute, no_sandbox, site, sandbox_dir, ssh, become)
     if qna_version is not None and no_qna_download:
         problem = "--qna-version and --no-qna-download contradict each other."
@@ -302,6 +346,8 @@ def simulate(
         qna["qna_version"] = qna_version
     if no_qna_download:
         qna["qna_download"] = False
+    if qna_fallback is not None:
+        qna["qna_fallback"] = qna_fallback
     evaluate = (
         build_evaluator(ssh, timeout, overrides, become=True, **qna)
         if ssh and become
