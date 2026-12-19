@@ -576,3 +576,56 @@ def test_without_a_fallback_the_installed_qnas_error_stands():
     with pytest.raises(SubstitutionError, match="no qna binary found"):
         QnaEvaluator(SSH, api=api)("1 + 1")
     assert len(calls) == 1
+
+
+def test_a_local_fallback_downloads_the_build_for_this_machine():
+    """Review of #60: with qna installed, the local target had no platform, and
+    the library's own guess is ubuntu for any Linux."""
+    calls = []
+    results = [([], "qna exited 139 with no output", "qna"), (["2"], None, None)]
+    local = Target(kind="local", name="local")
+    ev = QnaEvaluator(
+        local,
+        fallback_qna_version="11.0",
+        api=scripted_api(results, calls),
+        platform_of=lambda: "debian",
+    )
+    assert ev("1 + 1") == ["2"]
+    assert (calls[1][1].qna_version, calls[1][1].platform) == ("11.0", "debian")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "sudo could not elevate qna: a password is required; grant passwordless sudo",
+        "qna exited -6; qna requires root on macOS and aborts without it",
+    ],
+)
+def test_a_privilege_problem_is_not_a_reason_to_fall_back(error):
+    """A downloaded qna needs the same sudo or root: say so, don't hide it."""
+    calls = []
+    api = scripted_api([([], error, "bootstrap")], calls)
+    ev = QnaEvaluator(SSH, fallback_qna_version="11.0", api=api)
+    with pytest.raises(SubstitutionError) as e:
+        ev("1 + 1")
+    assert len(calls) == 1 and "after the installed qna failed" not in str(e.value)
+
+
+def test_once_the_installed_qna_has_answered_it_is_kept():
+    """One expression that crashes qna doesn't switch the whole run."""
+    calls = []
+    results = [(["2"], None, None), ([], "qna exited 139 with no output", "qna")]
+    ev = QnaEvaluator(SSH, fallback_qna_version="11.0", api=scripted_api(results, calls))
+    assert ev("1 + 1") == ["2"]
+    with pytest.raises(SubstitutionError, match="exited 139"):
+        ev("crash")
+    assert len(calls) == 2
+
+
+def test_a_relevance_error_after_the_switch_is_just_the_expressions():
+    calls = []
+    results = [([], "no qna binary found", "bootstrap"), ([], "x is not defined", "relevance")]
+    ev = QnaEvaluator(SSH, fallback_qna_version="11.0", api=scripted_api(results, calls))
+    with pytest.raises(SubstitutionError) as e:
+        ev("x")
+    assert "not defined" in str(e.value) and "after the installed qna" not in str(e.value)

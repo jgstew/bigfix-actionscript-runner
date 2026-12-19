@@ -222,6 +222,10 @@ class CachedQnaResolver:
 # be used (none installed, provisioning failed, or qna failed to run), as
 # opposed to a relevance error or an unreachable target.
 _INSTALLED_QNA_FAILED = frozenset({"bootstrap", "qna"})
+# ...except these, which the library reports with those kinds too: a
+# downloaded qna needs the same sudo or root, so falling back would only bury
+# the real advice under a second failure.
+_PRIVILEGE_PROBLEMS = ("sudo could not elevate qna", "qna requires root")
 
 # Closing the run's SSH transport is best effort, like any cleanup.
 CLOSE_TIMEOUT_S = 10.0
@@ -285,8 +289,10 @@ class QnaEvaluator:
         api: Api = evaluate_client_relevance,
         connection_factory: ConnectionFactory | None = None,
         fallback_qna_version: str | None = None,
+        platform_of: Callable[[], str | None] = local_platform,
     ) -> None:
         self.target = target
+        self._platform_of = platform_of
         self.timeout_s = timeout_s
         self.overrides = dict(overrides or {})
         self._api = api
@@ -308,7 +314,11 @@ class QnaEvaluator:
             return [self.overrides[expr]]
         self.calls += 1
         result = self._evaluate(expr)
-        if result.error and self._fallback and result.error_kind in _INSTALLED_QNA_FAILED:
+        if not result.error:
+            # the installed qna works: one expression that crashes it later
+            # is that expression's problem, not a reason to switch the run
+            self._fallback = None
+        elif self._fallback and self._installed_qna_failed(result):
             installed_error, version = result.error, self._fallback
             self._fallback = None
             logger.warning(
@@ -317,10 +327,15 @@ class QnaEvaluator:
                 installed_error,
                 version,
             )
-            self.target = dataclasses.replace(self.target, qna_version=version)
+            switched = dataclasses.replace(self.target, qna_version=version)
+            if switched.kind == "local" and switched.platform is None:
+                # as make_target does for a download: the library's own guess
+                # is ubuntu for any Linux, the wrong build on Debian or RHEL
+                switched = dataclasses.replace(switched, platform=self._platform_of())
+            self.target = switched
             self._resolver = CachedQnaResolver()
             result = self._evaluate(expr)
-            if result.error:
+            if result.error and result.error_kind != "relevance":
                 raise SubstitutionError(
                     self._message(result.error, result.error_kind or "error")
                     + f" (after the installed qna failed: {installed_error})"
@@ -328,6 +343,12 @@ class QnaEvaluator:
         if result.error:
             raise SubstitutionError(self._message(result.error, result.error_kind or "error"))
         return list(result.answers)
+
+    @staticmethod
+    def _installed_qna_failed(result: Any) -> bool:
+        return result.error_kind in _INSTALLED_QNA_FAILED and not any(
+            p in result.error for p in _PRIVILEGE_PROBLEMS
+        )
 
     def _evaluate(self, expr: str) -> Any:
         kwargs: dict[str, Any] = {"timeout_s": self.timeout_s}
