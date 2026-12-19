@@ -10,6 +10,7 @@ afterwards (sandboxes included).
 
 import json
 import os
+import time
 import uuid
 
 import pytest
@@ -36,8 +37,13 @@ def target(request):
     host = SSHHost(os.environ[env], become=become(env))
     scratch = host.temp_dir("bfasr-it-")
     yield env, host, scratch
-    host.delete_tree(scratch)
     host.close()
+    # a fresh connection: a test may have closed the first one on purpose
+    cleanup = SSHHost(os.environ[env], become=become(env))
+    try:
+        cleanup.delete_tree(scratch)
+    finally:
+        cleanup.close()
 
 
 def j(host, *parts):
@@ -82,6 +88,26 @@ def test_run_waits_and_returns_the_exit_code(target):
     assert host.run(argv, cwd=scratch, wait=True, timeout=60) == 5
     ran_in = host.read_bytes(j(host, scratch, "ran-in.txt")).decode().strip()
     assert ran_in.lower().endswith(host.pure(scratch).name.lower())
+
+
+def test_run_without_wait_outlives_the_ssh_session(target):
+    """Like a client's `run`: the program keeps going after the runner disconnects (#26)."""
+    env, host, scratch = target
+    if host.windows:
+        argv = ["cmd.exe", "/c", '"ping -n 4 127.0.0.1 >nul & echo done> survived.txt"']
+    else:
+        argv = ["/bin/sh", "-c", "sleep 3; echo done > survived.txt"]
+    assert host.run(argv, cwd=scratch, wait=False, timeout=60) == 0
+    host.close()  # the session ends before the program has finished
+    fresh = SSHHost(os.environ[env], become=become(env))
+    try:
+        survived = j(fresh, scratch, "survived.txt")
+        deadline = time.monotonic() + 30
+        while not fresh.is_file(survived) and time.monotonic() < deadline:
+            time.sleep(1)
+        assert fresh.is_file(survived)
+    finally:
+        fresh.close()
 
 
 def test_dry_run_on_the_target_sees_its_own_sandbox(target, tmp_path):

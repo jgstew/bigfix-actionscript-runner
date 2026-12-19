@@ -183,16 +183,22 @@ Everything an action does goes over one SSH connection to the target:
   with `--become`); prefetched files go over SFTP.
 - **Windows:** each operation is PowerShell, run as `powershell
   -EncodedCommand` because Windows OpenSSH's login shell is `cmd.exe` unless
-  changed. Commands are started with `Start-Process`, which hands their
-  arguments to the program as one command line, like a client does.
+  changed. Commands are given their arguments as one command line, like a
+  client does. A `wait` goes through `Start-Process -Wait`. A `run` is
+  created through WMI (`Win32_Process.Create`) as the same user, so it keeps
+  running after the runner disconnects; Windows OpenSSH stops every process
+  a session started when the session ends.
   A Windows target is recognized by `uname -s` failing, or answering
   `MSYS_NT`/`MINGW`/`CYGWIN` (Git for Windows puts `uname` on PATH).
   A file is written in chunks of at most 64 KiB of stdin.
 - **Timeouts:** every file operation has one, so a stuck operation fails,
   naming the line, instead of hanging the run: 2 minutes, plus time for the
   data when writing or putting a file, and an hour for operations that grow
-  with a file's size (hashing, copying, moving, reading, deleting a folder). `--timeout` covers relevance; a command is timed out
-  only by its action's own `override ... timeout_seconds=`, as on a client.
+  with a file's size (hashing, copying, moving, reading, deleting a folder).
+  Connecting is bounded too (30 seconds), and a command that times out has
+  its SSH channel closed rather than left open. `--timeout` covers relevance;
+  a command is timed out only by its action's own
+  `override ... timeout_seconds=`, as on a client.
 - **Relevance** is evaluated by `qna` on the target through
   bigfix-remote-client-relevance; client folders point into the target's
   sandbox, so relevance sees what the action wrote.

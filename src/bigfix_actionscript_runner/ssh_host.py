@@ -42,6 +42,12 @@ _SLOW_BYTES_PER_S = 100_000
 # (hashing a multi-GB prefetch, deleting a big tree): bounded, but generously.
 LONG_FILE_OP_TIMEOUT_S = 3600.0
 
+# Connecting (TCP, key exchange and login together) and closing are bounded
+# too: asyncssh's connect_timeout defaults to none unless ~/.ssh/config sets
+# ConnectTimeout, and wait_closed() can wait for good on a stuck connection.
+CONNECT_TIMEOUT_S = 30.0
+CLEANUP_TIMEOUT_S = 10.0
+
 # Each Windows write sends at most this much base64 on stdin: the first chunk
 # replaces the file and the rest append. 48 KiB of data is 64 KiB of base64,
 # the stdin size bigfix-remote-client-relevance found safe for Windows OpenSSH.
@@ -88,9 +94,16 @@ class AsyncsshRunner:
         import asyncssh
 
         try:
-            return await asyncssh.connect(
-                host, **connect_kwargs(user, key, port, verify_host_key=verify, host=host)
+            return await asyncio.wait_for(
+                asyncssh.connect(
+                    host, **connect_kwargs(user, key, port, verify_host_key=verify, host=host)
+                ),
+                CONNECT_TIMEOUT_S,
             )
+        except TimeoutError as e:
+            raise HostError(
+                f"could not connect to {host}: no answer within {CONNECT_TIMEOUT_S:g} seconds"
+            ) from e
         except (OSError, asyncssh.Error) as e:
             raise HostError(f"could not connect to {host}: {e}") from e
 
@@ -100,9 +113,21 @@ class AsyncsshRunner:
         import asyncssh
 
         async def go() -> tuple[bytes, bytes, int]:
-            r = await self._conn.run(
-                command, input=input, encoding=None, timeout=timeout, check=False
-            )
+            # Not conn.run(timeout=...): in asyncssh 2.24.1 that timeout covers
+            # only the wait for an exit status, not opening the session (a
+            # Windows OpenSSH session request once went unanswered for good,
+            # bigfix-remote-client-relevance #99), and on expiry it leaves the
+            # channel open on this connection, which the next command reuses.
+            process = None
+            try:
+                async with asyncio.timeout(timeout):
+                    process = await self._conn.create_process(command, input=input, encoding=None)
+                    r = await process.wait(check=False)
+            except BaseException:
+                # a timeout, Ctrl-C or a cancel: close the channel, don't leave it
+                if process is not None:
+                    process.close()
+                raise
             code = r.exit_status if r.exit_status is not None else -1
             return r.stdout or b"", r.stderr or b"", int(code)
 
@@ -131,9 +156,15 @@ class AsyncsshRunner:
     def close(self) -> None:
         if self._loop.is_closed():
             return
-        self._conn.close()
-        self._loop.run_until_complete(self._conn.wait_closed())
-        self._loop.close()
+        try:
+            self._conn.close()
+            self._loop.run_until_complete(
+                asyncio.wait_for(self._conn.wait_closed(), CLEANUP_TIMEOUT_S)
+            )
+        except Exception as e:  # noqa: BLE001 - the connection is being dropped anyway
+            logger.debug("closing the connection: %r", e)
+        finally:
+            self._loop.close()
 
 
 # PowerShell ends a single-quoted string at any of these, not only at '
@@ -382,6 +413,8 @@ class SSHHost:
 
     @staticmethod
     def _windows_run(argv: list[str], cwd: str, wait: bool) -> str:
+        if not wait:
+            return SSHHost._windows_start(argv, cwd)
         # Start-Process hands -ArgumentList to CreateProcess as one command line,
         # which is how a client starts a program too
         start = f"Start-Process -FilePath {_ps(argv[0])}"
@@ -389,13 +422,38 @@ class SSHHost:
             # argv[1:] are command-line tokens as written (see executor._argv)
             start += f" -ArgumentList {_ps(' '.join(argv[1:]))}"
         start += f" -WorkingDirectory {_ps(cwd)}"
-        if wait:
-            body = f"$p = {start} -NoNewWindow -Wait -PassThru; exit $p.ExitCode"
-        else:
-            body = f"{start} -WindowStyle Hidden; exit 0"
+        body = f"$p = {start} -NoNewWindow -Wait -PassThru; exit $p.ExitCode"
         return (
             f"try {{ {body} }} catch {{ "
             f"[Console]::Error.WriteLine('{_MARK} ' + $_.Exception.Message); exit 127 }}"
+        )
+
+    @staticmethod
+    def _windows_start(argv: list[str], cwd: str) -> str:
+        """A `run`: started and not waited for, and still running after the SSH session ends.
+
+        Windows OpenSSH puts a session's processes in a job object that is
+        terminated when the session closes (issue #26), and Start-Process
+        children inherit it. A client's `run` keeps going, so the process is
+        created by WMI's Win32_Process.Create instead: as the same user, but
+        outside the session's job.
+        """
+        program = argv[0]
+        if " " in program and not program.startswith('"'):
+            program = f'"{program}"'
+        command_line = " ".join([program, *argv[1:]])
+        return (
+            f"if (-not (Test-Path -LiteralPath {_ps(cwd)} -PathType Container)) {{ "
+            f"[Console]::Error.WriteLine('{_MARK} no such folder: ' + {_ps(cwd)}); exit 127 }}; "
+            "try { "
+            "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
+            f"@{{ CommandLine = {_ps(command_line)}; CurrentDirectory = {_ps(cwd)} }} "
+            "-ErrorAction Stop } catch { "
+            f"[Console]::Error.WriteLine('{_MARK} ' + $_.Exception.Message); exit 127 }}; "
+            # 0 is success; 2 access denied, 9 path not found, 21 invalid parameter
+            "if ($r.ReturnValue -ne 0) { "
+            f"[Console]::Error.WriteLine('{_MARK} can''t start ' + {_ps(argv[0])} + "
+            "' (Win32_Process.Create returned ' + $r.ReturnValue + ')'); exit 127 }; exit 0"
         )
 
     def close(self) -> None:

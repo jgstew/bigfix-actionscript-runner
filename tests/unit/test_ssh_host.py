@@ -4,12 +4,16 @@ The POSIX commands are proven against a real shell in test_host.py; here the
 connection is a ScriptedRunner, so what is asserted is the command sent.
 """
 
+import asyncio
 import base64
+import time
 from pathlib import PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 from conftest import ScriptedRunner
 
+from bigfix_actionscript_runner import ssh_host
 from bigfix_actionscript_runner.host import HostError
 from bigfix_actionscript_runner.ssh_host import LONG_FILE_OP_TIMEOUT_S, SSHHost
 
@@ -291,3 +295,157 @@ def test_a_stuck_sftp_put_times_out(tmp_path, monkeypatch):
             runner.put_file(local, "/remote/f")
     finally:
         runner._loop.close()
+
+
+# -- AsyncsshRunner: every SSH operation is bounded (#51) ----------------------------
+#
+# The fakes mirror the slice of asyncssh 2.24.1 the runner uses. Their "never
+# answers" waits are finite, so a regression fails slowly instead of hanging
+# the suite (there is no pytest-timeout here).
+
+
+T = 0.05
+SLACK = 1.5
+NEVER = 5.0
+
+
+class FakeProcess:
+    def __init__(self, *, answer=True, exit_status=0, stop=None) -> None:
+        self._answer, self._exit_status, self._stop = answer, exit_status, stop
+        self.closed = False
+
+    async def wait(self, check=False, timeout=None):
+        if self._stop is not None:
+            raise self._stop
+        if not self._answer:
+            await asyncio.sleep(NEVER)  # asyncssh: a timeout here leaves the channel open
+        return SimpleNamespace(stdout=b"out", stderr=b"err", exit_status=self._exit_status)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeConnection:
+    def __init__(self, *, open_session=True, process=None, closing_hangs=False) -> None:
+        self._open, self._closing_hangs = open_session, closing_hangs
+        self.process = process or FakeProcess()
+        self.created = []
+        self.closed = False
+
+    async def create_process(self, command, *, input=None, encoding="utf-8", **kwargs):
+        self.created.append((command, input, encoding))
+        if not self._open:
+            await asyncio.sleep(NEVER)  # upstream #99: the session request is never answered
+        return self.process
+
+    def close(self):
+        self.closed = True
+
+    async def wait_closed(self):
+        if self._closing_hangs:
+            await asyncio.sleep(NEVER)
+
+
+def adapter(conn):
+    runner = ssh_host.AsyncsshRunner.__new__(ssh_host.AsyncsshRunner)
+    runner._loop = asyncio.new_event_loop()
+    runner._conn = conn
+    return runner
+
+
+def test_run_returns_bytes_and_the_exit_status():
+    conn = FakeConnection(process=FakeProcess(exit_status=None))
+    runner = adapter(conn)
+    try:
+        assert runner.run("x", input=b"in", timeout=T) == (b"out", b"err", -1)
+        assert conn.created == [("x", b"in", None)]  # bytes in, bytes out
+    finally:
+        runner.close()
+
+
+def test_run_bounds_a_session_that_never_opens():
+    runner = adapter(FakeConnection(open_session=False))
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            runner.run("x", timeout=T)
+        assert time.monotonic() - started < T + SLACK
+    finally:
+        runner._loop.close()
+
+
+def test_run_closes_the_process_when_it_times_out():
+    conn = FakeConnection(process=FakeProcess(answer=False))
+    runner = adapter(conn)
+    try:
+        with pytest.raises(TimeoutError):
+            runner.run("x", timeout=T)
+        assert conn.process.closed  # not left open on a connection that is reused
+    finally:
+        runner._loop.close()
+
+
+def test_run_closes_the_process_when_interrupted():
+    conn = FakeConnection(process=FakeProcess(stop=KeyboardInterrupt()))
+    runner = adapter(conn)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            runner.run("x", timeout=T)
+        assert conn.process.closed
+    finally:
+        runner._loop.close()
+
+
+def test_connecting_is_bounded(monkeypatch):
+    import asyncssh
+
+    async def never_answers(*args, **kwargs):
+        await asyncio.sleep(NEVER)
+
+    monkeypatch.setattr(asyncssh, "connect", never_answers)
+    monkeypatch.setattr(ssh_host, "CONNECT_TIMEOUT_S", T)
+    started = time.monotonic()
+    with pytest.raises(HostError, match="could not connect to h: no answer within"):
+        ssh_host.AsyncsshRunner("u@h")
+    assert time.monotonic() - started < T + SLACK
+
+
+def test_closing_is_bounded(monkeypatch):
+    monkeypatch.setattr(ssh_host, "CLEANUP_TIMEOUT_S", T)
+    runner = adapter(FakeConnection(closing_hangs=True))
+    started = time.monotonic()
+    runner.close()
+    assert time.monotonic() - started < T + SLACK
+    assert runner._loop.is_closed()
+    runner.close()  # again: a no-op
+
+
+# -- Windows: a `run` outlives the SSH session (#26) ---------------------------------
+
+
+def test_windows_run_without_wait_starts_outside_the_ssh_session():
+    """Windows OpenSSH kills a session's processes when it ends; a client's
+    `run` keeps going, so the process is created by WMI, not by the session."""
+    host, runner = windows(lambda s, d: (b"", b"", 0))
+    assert host.run(["C:\\Program Files\\x\\app.exe", "/q", '"a b"'], cwd="C:\\sb", wait=False) == 0
+    script = runner.scripts[0]
+    assert "Start-Process" not in script
+    assert "Invoke-CimMethod -ClassName Win32_Process -MethodName Create" in script
+    assert '\'"C:\\Program Files\\x\\app.exe" /q "a b"\'' in script  # the command line
+    assert "CurrentDirectory = 'C:\\sb'" in script
+
+
+def test_windows_run_without_wait_reports_a_process_that_cannot_start():
+    def respond(source, data):
+        return b"", b"bfasr: can't start app.exe (Win32_Process.Create returned 9)", 127
+
+    host, _ = windows(respond)
+    with pytest.raises(HostError, match=r"can't run: can't start app.exe .*returned 9"):
+        host.run(["app.exe"], cwd="C:\\sb", wait=False)
+
+
+def test_windows_run_without_wait_checks_the_folder_first():
+    host, runner = windows()
+    host.run(["app.exe"], cwd="C:\\sb", wait=False)
+    assert "Test-Path -LiteralPath 'C:\\sb' -PathType Container" in runner.scripts[0]
+    assert "no such folder" in runner.scripts[0]
