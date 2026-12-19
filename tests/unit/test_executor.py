@@ -1135,3 +1135,36 @@ def test_a_script_parameter_wins_over_a_given_one_without_redefinition(tmp_path)
     r = s.run('parameter "p" = "script"\n')
     assert r.status == "completed", r.message
     assert s.parameters["p"] == "script"
+
+
+# --- progress (#27) ----------------------------------------------------------
+
+
+def test_progress_names_each_step_as_it_starts(tmp_path):
+    """A hang shows where it is: each message comes before its step runs."""
+    seen: list[str] = []
+
+    def evaluate(expr):
+        seen.append(f"evaluating {expr}")
+        return ["macOS"]
+
+    sb = Sandbox(tmp_path / "sb")
+    s = Simulator(sb, evaluate, cache_dir=tmp_path / "cache", baseline=True, progress=seen.append)
+    s.evaluate_relevance(["mac of operating system"])
+    s.run('// note\nparameter "os" = "{name of operating system}"\n\ndelete __createfile\n')
+    assert seen == [
+        "relevance: mac of operating system",
+        "evaluating mac of operating system",
+        "baseline, line 2: name of operating system",
+        "evaluating name of operating system",
+        'line 2: parameter "os" = "{name of operating system}"',
+        "evaluating name of operating system",
+        "line 4: delete __createfile",
+    ]
+
+
+def test_a_long_line_is_shortened_in_progress(tmp_path):
+    seen: list[str] = []
+    _, s = sim(tmp_path, progress=seen.append)
+    s.run('parameter "a" = "' + "x" * 300 + '"\n')
+    assert len(seen) == 1 and len(seen[0]) <= 130 and seen[0].endswith("...")

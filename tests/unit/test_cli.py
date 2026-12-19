@@ -809,3 +809,27 @@ def test_the_computer_id_line_is_left_out_when_the_action_does_not_use_it(tmp_pa
     r = runner.invoke(cli.app, [str(write(tmp_path)), "--sandbox", str(tmp_path / "sb")])
     assert r.exit_code == 0, r.output
     assert "Computer ID" not in r.output
+
+
+# -- progress on stderr (#27) ----------------------------------------------------------
+
+
+def test_progress_goes_to_stderr_when_it_is_a_terminal(tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(cli, "_stderr_is_a_terminal", lambda: True)
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--json", "--sandbox", str(tmp_path / "sb")])
+    assert r.exit_code == 0, r.output
+    json.loads(r.stdout)  # stdout stays the payload
+    assert "line " in r.stderr and "/bin/echo done" in r.stderr
+
+
+def test_quiet_turns_progress_off(tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(cli, "_stderr_is_a_terminal", lambda: True)
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--quiet", "--sandbox", str(tmp_path / "sb")])
+    assert r.exit_code == 0, r.output
+    assert "line " not in r.stderr
+
+
+def test_no_progress_when_stderr_is_not_a_terminal(tmp_path, fake):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--sandbox", str(tmp_path / "sb")])
+    assert r.exit_code == 0, r.output
+    assert "line " not in r.stderr

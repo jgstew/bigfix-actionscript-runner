@@ -119,12 +119,14 @@ Completed
 | `--param NAME=VALUE` | An action parameter's value (repeatable): for an `action parameter query` (otherwise its default is used), a secure parameter, or any parameter a console would set. A `parameter` line in the script still sets its own. |
 | `--set 'EXPR=>VALUE'` | Fixed answer for an expression as written in the action (repeatable), e.g. for an inspector the target doesn't have. |
 | `--exit-code N` | Exit code assumed for `wait` commands that aren't run (default 0). |
+| `--computer-id N` | The simulated `computer id` (default 1; a real client's comes from its server). Shown in the trace header when the action uses it, and in the JSON report. |
 | `--force` | Run even when the item's relevance isn't True on the target (it is still evaluated and shown). |
 | `--no-baseline` | Skip the up-front evaluation of every expression (each is still evaluated at its step). |
 | `--no-download` | Placeholder files instead of downloading prefetches. |
 | `--no-preflight` | Skip the preflight checks. |
 | `--sandbox DIR` | Sandbox folder on the target (default: a new temporary folder there, kept afterwards). |
 | `--json` | A JSON report instead of the text trace. |
+| `--quiet` | No progress on stderr. By default, when stderr is a terminal, each step is named there as it starts (baseline expressions, relevance, prefetches, then each line), so a slow or stuck step shows where it is; stdout still gets only the trace or the JSON at the end. |
 | `--timeout S` | Seconds per relevance evaluation (default 60). |
 | `--qna-version SPEC` | Download and use this `qna`, a stream (`11.0`) or an exact version (`11.0.7.61`), even where one is installed; also over `--ssh`. Default: the installed `qna`, else (for a local run) a downloaded 11.0. |
 | `--no-qna-download` | Use only an installed `qna`; never download one. |
@@ -244,7 +246,8 @@ always runs.
   the script so far, `--param`, or a built-in),
 - `id of action` and `exit code(s) of action` become numbers (the exit code of
   the last `wait`, or `--exit-code` when commands aren't run), with `of
-  active action` too,
+  active action` too, and `computer id` becomes the simulated one (1, or
+  `--computer-id N`),
 - `data folder(s) of client` and `client folder(s) of current site` point
   at the sandbox's folders (or the real ones with `--no-sandbox`), and
   `download folder` / `download file "x"` at its `__Download` folder.
@@ -266,8 +269,7 @@ its step, and the trace notes where the value differs from the baseline:
 ```
 
 Some inspectors exist only in a running BigFix client, so `qna` answers
-"No inspector context" (for example `computer id`, `last command time of
-client`). Give such an expression an answer with `--set`, which matches the
+"No inspector context" (for example `last command time of client`). Give such an expression an answer with `--set`, which matches the
 whole expression as written in the action.
 
 An action gets the answers of the machine it runs on: a Linux task run on a

@@ -94,6 +94,9 @@ def split_args(text: str) -> list[str]:
     ]
 
 
+# a progress message is one terminal line, not a createfile body
+PROGRESS_WIDTH = 120
+
 _WAITS = {
     "wait": True,
     "waithidden": True,
@@ -172,6 +175,7 @@ class Simulator:
         downloader: Downloader | None = AUTO,
         baseline: bool = False,
         overrides: dict[str, str] | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> None:
         if not execute and sandbox.mode != "full":
             raise ValueError(
@@ -196,12 +200,21 @@ class Simulator:
         # --set answers, matched against the expression as the action wrote it
         self.overrides = dict(overrides or {})
         self.baseline = baseline
+        # told what is about to run, before it runs (the CLI shows it on
+        # stderr), so a slow or hung step shows where it is
+        self._on_progress = progress
         self._baseline: dict[str, BaselineEntry] = {}
         self._pending: list[Evaluation] = []
         # only during run(): a temporary folder for staged files, and the
         # top-level prefetches downloaded before line 1, by line index
         self._staging: Path | None = None
         self._staged: dict[int, _Staged] = {}
+
+    def _progress(self, message: str) -> None:
+        if self._on_progress is not None:
+            if len(message) > PROGRESS_WIDTH:
+                message = message[: PROGRESS_WIDTH - 3] + "..."
+            self._on_progress(message)
 
     # -- relevance ------------------------------------------------------------
 
@@ -228,6 +241,7 @@ class Simulator:
         (`client folder of current site` is the sandbox's, `--set` applies)."""
         results = []
         for clause in clauses:
+            self._progress(f"relevance: {clause}")
             try:
                 answers = self._eval(clause)
                 results.append({"relevance": clause, "result": ", ".join(answers)})
@@ -298,6 +312,7 @@ class Simulator:
             if not text or text.startswith("//") or (i - 1) in handled:
                 continue
             active = not stack or stack[-1].active
+            self._progress(f"line {lineno}: {text}")
             try:
                 try:
                     i = self._line(text, lineno, lines, i - 1, stack, active)
@@ -359,6 +374,7 @@ class Simulator:
                     if used & (set_later - known.keys()):
                         entry.deferred = True
                     else:
+                        self._progress(f"baseline, line {first_line + idx}: {expr}")
                         try:
                             answers = self._eval(expr)
                             entry.value = answers[0] if len(answers) == 1 else ", ".join(answers)
@@ -405,6 +421,7 @@ class Simulator:
                     continue
                 if not text or text.startswith("//"):
                     continue
+                self._progress(f"prefetch, line {lineno}: {text}")
                 try:
                     self._block_line(text, lineno, stack)
                 except LineError as e:
@@ -412,6 +429,7 @@ class Simulator:
                     raise LineError(lineno, str(e)) from e
                 continue
             if _is_staged_prefetch(low):
+                self._progress(f"prefetch, line {lineno}: {text}")
                 try:
                     staged = self._staged[idx] = self._stage(self._sub(text))
                     if staged.item.name not in self._report.staged:
