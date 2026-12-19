@@ -110,6 +110,21 @@ def test_run_without_wait_outlives_the_ssh_session(target):
         fresh.close()
 
 
+def test_run_without_wait_finds_a_relative_program_in_its_folder(target):
+    """`run sub\\job.cmd` resolves against the site folder, as on a client."""
+    _, host, scratch = target
+    if not host.windows:
+        pytest.skip("a Windows CreateProcess detail")
+    host.mkdir(j(host, scratch, "sub"))
+    host.write_bytes(j(host, scratch, "sub", "job.cmd"), b"@echo ran> relative.txt\r\n")
+    assert host.run(["sub\\job.cmd"], cwd=scratch, wait=False, timeout=60) == 0
+    done = j(host, scratch, "relative.txt")
+    deadline = time.monotonic() + 30
+    while not host.is_file(done) and time.monotonic() < deadline:
+        time.sleep(1)
+    assert host.is_file(done)
+
+
 def test_dry_run_on_the_target_sees_its_own_sandbox(target, tmp_path):
     env, host, scratch = target
     outside = j(host, scratch, "outside.txt")

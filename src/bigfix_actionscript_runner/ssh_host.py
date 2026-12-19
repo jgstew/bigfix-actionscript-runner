@@ -78,14 +78,25 @@ class AsyncsshRunner:
         verify_host_key: bool = True,
     ) -> None:
         user, _, host = destination.rpartition("@")
+        self._connect_args = (host, user or None, key, port, verify_host_key)
         self._loop = asyncio.new_event_loop()
+        self._conn: Any = None
         try:
-            self._conn: Any = self._loop.run_until_complete(
-                self._connect(host, user or None, key, port, verify_host_key)
-            )
+            self._connection()
         except Exception:
             self._loop.close()
             raise
+
+    def _connection(self) -> Any:
+        """The connection, opened again if a stuck one was dropped."""
+        if self._conn is None:
+            self._conn = self._loop.run_until_complete(self._connect(*self._connect_args))
+        return self._conn
+
+    def _drop_connection(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.close()  # no wait_closed: the far side isn't answering
 
     @staticmethod
     async def _connect(
@@ -93,17 +104,20 @@ class AsyncsshRunner:
     ) -> object:
         import asyncssh
 
+        bound = asyncio.timeout(CONNECT_TIMEOUT_S)
         try:
-            return await asyncio.wait_for(
-                asyncssh.connect(
+            async with bound:
+                return await asyncssh.connect(
                     host, **connect_kwargs(user, key, port, verify_host_key=verify, host=host)
-                ),
-                CONNECT_TIMEOUT_S,
-            )
+                )
         except TimeoutError as e:
-            raise HostError(
-                f"could not connect to {host}: no answer within {CONNECT_TIMEOUT_S:g} seconds"
-            ) from e
+            if bound.expired():
+                raise HostError(
+                    f"could not connect to {host}: no answer within {CONNECT_TIMEOUT_S:g} seconds"
+                ) from e
+            # asyncssh's own connect timeout (ConnectTimeout in ~/.ssh/config)
+            # or the OS's ETIMEDOUT: report it as it is
+            raise HostError(f"could not connect to {host}: {e}") from e
         except (OSError, asyncssh.Error) as e:
             raise HostError(f"could not connect to {host}: {e}") from e
 
@@ -112,28 +126,40 @@ class AsyncsshRunner:
     ) -> tuple[bytes, bytes, int]:
         import asyncssh
 
+        opened = False
+
         async def go() -> tuple[bytes, bytes, int]:
             # Not conn.run(timeout=...): in asyncssh 2.24.1 that timeout covers
             # only the wait for an exit status, not opening the session (a
             # Windows OpenSSH session request once went unanswered for good,
             # bigfix-remote-client-relevance #99), and on expiry it leaves the
             # channel open on this connection, which the next command reuses.
+            nonlocal opened
             process = None
             try:
                 async with asyncio.timeout(timeout):
-                    process = await self._conn.create_process(command, input=input, encoding=None)
+                    process = await conn.create_process(command, input=input, encoding=None)
+                    opened = True
                     r = await process.wait(check=False)
             except BaseException:
-                # a timeout, Ctrl-C or a cancel: close the channel, don't leave it
+                # a timeout or any other error while waiting: close the
+                # channel rather than leave it open on a reused connection
                 if process is not None:
                     process.close()
                 raise
             code = r.exit_status if r.exit_status is not None else -1
             return r.stdout or b"", r.stderr or b"", int(code)
 
+        conn = self._connection()
         try:
             return self._loop.run_until_complete(go())
         except (TimeoutError, asyncssh.TimeoutError) as e:
+            if not opened:
+                # The session request was never answered: its half-open
+                # channel can't be closed on its own, and a connection in that
+                # state won't answer the next request either (#99). Drop it;
+                # the next command connects again.
+                self._drop_connection()
             raise TimeoutError(command) from e
         except (OSError, asyncssh.Error) as e:  # connection lost, channel refused, ...
             raise HostError(f"SSH command failed: {e}") from e
@@ -141,8 +167,10 @@ class AsyncsshRunner:
     def put_file(self, local: Path | str, remote: str) -> None:
         import asyncssh
 
+        conn = self._connection()
+
         async def go() -> None:
-            async with self._conn.start_sftp_client() as sftp:
+            async with conn.start_sftp_client() as sftp:
                 await sftp.put(str(local), remote)
 
         timeout = FILE_OP_TIMEOUT_S + Path(local).stat().st_size / _SLOW_BYTES_PER_S
@@ -156,11 +184,13 @@ class AsyncsshRunner:
     def close(self) -> None:
         if self._loop.is_closed():
             return
+        conn, self._conn = self._conn, None
         try:
-            self._conn.close()
-            self._loop.run_until_complete(
-                asyncio.wait_for(self._conn.wait_closed(), CLEANUP_TIMEOUT_S)
-            )
+            if conn is not None:
+                conn.close()
+                self._loop.run_until_complete(
+                    asyncio.wait_for(conn.wait_closed(), CLEANUP_TIMEOUT_S)
+                )
         except Exception as e:  # noqa: BLE001 - the connection is being dropped anyway
             logger.debug("closing the connection: %r", e)
         finally:
@@ -436,18 +466,25 @@ class SSHHost:
         terminated when the session closes (issue #26), and Start-Process
         children inherit it. A client's `run` keeps going, so the process is
         created by WMI's Win32_Process.Create instead: as the same user, but
-        outside the session's job.
+        outside the session's job, and with WMI's environment for that user
+        rather than the SSH session's, which is closer to a client's.
+
+        CreateProcess looks for a relative program in the caller's folder
+        (WMI's), not in CurrentDirectory, so one found in the site folder
+        (`run __Download\\setup.exe`) is made absolute first, as a client
+        resolves it against the site folder.
         """
-        program = argv[0]
-        if " " in program and not program.startswith('"'):
-            program = f'"{program}"'
-        command_line = " ".join([program, *argv[1:]])
+        rest = "".join(f" {a}" for a in argv[1:])  # as written (see executor._argv)
         return (
             f"if (-not (Test-Path -LiteralPath {_ps(cwd)} -PathType Container)) {{ "
             f"[Console]::Error.WriteLine('{_MARK} no such folder: ' + {_ps(cwd)}); exit 127 }}; "
+            f"$exe = {_ps(argv[0])}; "
+            "if (-not [IO.Path]::IsPathRooted($exe)) { "
+            f"$c = [IO.Path]::Combine({_ps(cwd)}, $exe); "
+            "if (Test-Path -LiteralPath $c -PathType Leaf) { $exe = $c } }; "
             "try { "
             "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
-            f"@{{ CommandLine = {_ps(command_line)}; CurrentDirectory = {_ps(cwd)} }} "
+            f"@{{ CommandLine = '\"' + $exe + '\"' + {_ps(rest)}; CurrentDirectory = {_ps(cwd)} }} "
             "-ErrorAction Stop } catch { "
             f"[Console]::Error.WriteLine('{_MARK} ' + $_.Exception.Message); exit 127 }}; "
             # 0 is success; 2 access denied, 9 path not found, 21 invalid parameter

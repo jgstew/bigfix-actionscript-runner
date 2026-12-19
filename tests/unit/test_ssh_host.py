@@ -346,10 +346,17 @@ class FakeConnection:
             await asyncio.sleep(NEVER)
 
 
-def adapter(conn):
+def adapter(conn, reconnect_to=None):
     runner = ssh_host.AsyncsshRunner.__new__(ssh_host.AsyncsshRunner)
     runner._loop = asyncio.new_event_loop()
     runner._conn = conn
+    runner._connect_args = ("h", "u", None, 22, True)
+    if reconnect_to is not None:
+
+        async def connect(*args):
+            return reconnect_to
+
+        runner._connect = connect
     return runner
 
 
@@ -364,14 +371,21 @@ def test_run_returns_bytes_and_the_exit_status():
 
 
 def test_run_bounds_a_session_that_never_opens():
-    runner = adapter(FakeConnection(open_session=False))
+    stuck, fresh = FakeConnection(open_session=False), FakeConnection()
+    runner = adapter(stuck, reconnect_to=fresh)
     started = time.monotonic()
     try:
         with pytest.raises(TimeoutError):
             runner.run("x", timeout=T)
         assert time.monotonic() - started < T + SLACK
+        # The half-open channel can't be closed on its own, and a connection
+        # whose session requests go unanswered won't answer the next one
+        # either: it is dropped, and the next command connects again.
+        assert stuck.closed
+        assert runner.run("y", timeout=T) == (b"out", b"err", 0)
+        assert fresh.created[0][0] == "y"
     finally:
-        runner._loop.close()
+        runner.close()
 
 
 def test_run_closes_the_process_when_it_times_out():
@@ -385,11 +399,11 @@ def test_run_closes_the_process_when_it_times_out():
         runner._loop.close()
 
 
-def test_run_closes_the_process_when_interrupted():
-    conn = FakeConnection(process=FakeProcess(stop=KeyboardInterrupt()))
+def test_run_closes_the_process_when_waiting_fails():
+    conn = FakeConnection(process=FakeProcess(stop=RuntimeError("lost")))
     runner = adapter(conn)
     try:
-        with pytest.raises(KeyboardInterrupt):
+        with pytest.raises(RuntimeError):
             runner.run("x", timeout=T)
         assert conn.process.closed
     finally:
@@ -408,6 +422,18 @@ def test_connecting_is_bounded(monkeypatch):
     with pytest.raises(HostError, match="could not connect to h: no answer within"):
         ssh_host.AsyncsshRunner("u@h")
     assert time.monotonic() - started < T + SLACK
+
+
+def test_a_connect_timeout_of_its_own_is_reported_as_it_is(monkeypatch):
+    """ConnectTimeout in ~/.ssh/config, or the OS's ETIMEDOUT, isn't our 30 s."""
+    import asyncssh
+
+    async def times_out(*args, **kwargs):
+        raise TimeoutError("ssh: connect timed out")
+
+    monkeypatch.setattr(asyncssh, "connect", times_out)
+    with pytest.raises(HostError, match="could not connect to h: ssh: connect timed out"):
+        ssh_host.AsyncsshRunner("u@h")
 
 
 def test_closing_is_bounded(monkeypatch):
@@ -431,8 +457,20 @@ def test_windows_run_without_wait_starts_outside_the_ssh_session():
     script = runner.scripts[0]
     assert "Start-Process" not in script
     assert "Invoke-CimMethod -ClassName Win32_Process -MethodName Create" in script
-    assert '\'"C:\\Program Files\\x\\app.exe" /q "a b"\'' in script  # the command line
+    assert "$exe = 'C:\\Program Files\\x\\app.exe'" in script
+    assert "CommandLine = '\"' + $exe + '\"' + ' /q \"a b\"'" in script  # args as written
     assert "CurrentDirectory = 'C:\\sb'" in script
+
+
+def test_windows_run_without_wait_finds_a_relative_program_in_the_site_folder():
+    """CreateProcess looks in the caller's folder (WMI's), not CurrentDirectory,
+    so `run __Download\\setup.exe` is made absolute first, as a client does."""
+    host, runner = windows()
+    host.run(["__Download\\setup.exe", "/s"], cwd="C:\\sb\\site", wait=False)
+    script = runner.scripts[0]
+    assert "if (-not [IO.Path]::IsPathRooted($exe))" in script
+    assert "$c = [IO.Path]::Combine('C:\\sb\\site', $exe)" in script
+    assert "if (Test-Path -LiteralPath $c -PathType Leaf) { $exe = $c }" in script
 
 
 def test_windows_run_without_wait_reports_a_process_that_cannot_start():
