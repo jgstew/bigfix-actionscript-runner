@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from bigfix_actionscript_runner import cli
-from bigfix_actionscript_runner.host import LocalHost
+from bigfix_actionscript_runner.host import HostError, LocalHost
 from bigfix_actionscript_runner.substitution import SubstitutionError
 
 runner = CliRunner()
@@ -652,7 +652,7 @@ def test_plain_actionscript_has_no_relevance_to_check(tmp_path, fake):
 class ClosableEvaluator:
     """An evaluator holding a connection, as the real one does for --ssh."""
 
-    def __init__(self, fail=False):
+    def __init__(self, fail=False) -> None:
         self.fail, self.closed = fail, 0
 
     def __call__(self, expr):
@@ -671,3 +671,16 @@ def test_the_evaluator_is_closed_when_the_run_ends(tmp_path, monkeypatch, fail):
     script = write(tmp_path, "a.bas", 'parameter "p" = "{name of operating system}"\n')
     runner.invoke(cli.app, [str(script), "--sandbox", str(tmp_path / "sb")])
     assert ev.closed == 1
+
+
+def test_the_evaluator_is_closed_when_the_target_cant_be_reached(tmp_path, monkeypatch):
+    ev = ClosableEvaluator()
+    monkeypatch.setattr(cli, "build_evaluator", lambda *a, **k: ev)
+
+    def unreachable(ssh, become=False):
+        raise HostError("could not connect")
+
+    monkeypatch.setattr(cli, "build_host", unreachable)
+    script = write(tmp_path, "a.bas", 'parameter "p" = "x"\n')
+    r = runner.invoke(cli.app, [str(script), "--ssh", "u@h"])
+    assert r.exit_code == 2 and ev.closed == 1

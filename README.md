@@ -203,9 +203,12 @@ Everything an action does goes over one SSH connection to the target:
   bigfix-remote-client-relevance; client folders point into the target's
   sandbox, so relevance sees what the action wrote. All of a run's relevance
   goes over one more SSH connection, opened once (the target's platform is
-  probed once too), rather than a new connection per expression. After a
-  target stops answering qna, the rest of the run's relevance fails at once
-  instead of each expression waiting out `--timeout`.
+  probed once too), rather than a new connection per expression; if the
+  target drops it, the next expression connects again. A target that stops
+  answering is given up on for the rest of the run, so later relevance fails
+  at once instead of each expression waiting out `--timeout`: that is when
+  the connection doesn't open within `--timeout`, when two different
+  expressions in a row time out, or when a hung qna can't be stopped.
 - **Prefetches** are downloaded and verified here (cached by SHA-256), put on
   the target, and their SHA-256 checked again there, much like a relay
   serving a client.
