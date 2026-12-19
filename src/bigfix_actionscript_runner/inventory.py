@@ -63,6 +63,9 @@ def host_choice(
             "filesystem on the target, so only ssh and local hosts can be used"
         )
     qna_version = t.qna_version if need_fallback else None
+    if isinstance(qna_version, list | tuple) and len(qna_version) <= 1:
+        # the library reads [] as "the installed qna", ["x"] as "x"
+        qna_version = qna_version[0] if qna_version else None
     if qna_version is not None and not isinstance(qna_version, str):
         raise InventoryChoiceError(
             f"host {name!r} lists several qna versions; the runner uses one qna version per run "
