@@ -1232,3 +1232,44 @@ def test_the_action_start_time_is_the_runs(tmp_path):
     assert re.fullmatch(
         r'\("\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} [+-]\d{4}" as time\)', calls[0]
     )
+
+
+def test_the_items_relevance_has_no_running_action(tmp_path):
+    # a client evaluates a Fixlet's relevance with no action: these fail there,
+    # and the machine's own `pending restart` is qna's to answer, not the script's
+    calls: list[str] = []
+    _, s = sim(tmp_path, {"not pending restart": "True"}, calls)
+    results = s.evaluate_relevance(["not pending restart", "active of action"])
+    assert calls == ["not pending restart", "active of action"]
+    assert results[0] == {"relevance": "not pending restart", "result": "True"}
+    assert "error" in results[1]
+
+
+@pytest.mark.parametrize(
+    ("line", "names"),
+    [
+        ('action requires restart"kb1"', ["kb1"]),
+        ('action requires restart ""', []),
+        ('ACTION REQUIRES RESTART "kb1"', ["kb1"]),
+    ],
+)
+def test_restart_line_forms(tmp_path, line, names):
+    _, s = sim(tmp_path)
+    assert s.run(line + "\n").status == "completed"
+    assert (s.restart_pending, s.restart_names) == (True, names)
+
+
+def test_the_action_starts_after_its_prefetches(tmp_path):
+    # a client's action becomes active once its downloads are done
+    from datetime import UTC, datetime
+
+    seen = []
+
+    def download(url, dest):
+        seen.append(datetime.now(UTC))
+        dest.write_bytes(DATA)
+
+    _, s = sim(tmp_path, downloader=download)
+    r = s.run(f"prefetch got.tgz sha1:{SHA1} size:7 https://x/got.tgz sha256:{SHA256}\n")
+    assert r.status == "completed", r.message
+    assert seen and s.start_time >= seen[0]

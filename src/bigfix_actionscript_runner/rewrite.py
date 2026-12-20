@@ -6,7 +6,8 @@ folder, the current site's client folder and the download folder point into
 the sandbox, and the running action's own state (start time, restart and login
 requests) is filled in. The work is client_context's, on the analyzer's parse tree; the
 regexes below are only the fallback for an expression the analyzer can't
-parse, so such an expression still gets the rewrites it always had.
+parse, so such an expression still gets the rewrites it always had (not the
+running action's state, which is new and parse-tree only).
 """
 
 import logging

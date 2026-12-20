@@ -132,7 +132,7 @@ _NOOP_PREFIXES = (
 
 
 _RESTART = re.compile(
-    r'\s*action\s+(?:requires|may\s+require)\s+restart\b(?:\s+"(?P<name>[^"]*)")?', re.IGNORECASE
+    r'\s*action\s+(?:requires|may\s+require)\s+restart\b(?:\s*"(?P<name>[^"]*)")?', re.IGNORECASE
 )
 _LOGIN = re.compile(r"\s*action\s+requires\s+login\b", re.IGNORECASE)
 
@@ -197,7 +197,7 @@ class Simulator:
         self.cache_dir = cache_dir
         self.given_params = dict(params or {})
         self.parameters: dict[str, str] = {}
-        # the action starts now: its issue date and its `active start time`
+        # issued now; `active start time` moves on to after the prefetches
         self.start_time = datetime.now(UTC)
         # set by a client before line 1; "Wed, 22 Oct 2026 05:00:00 +0000"
         self.builtin_params = {"action issue date": email.utils.format_datetime(self.start_time)}
@@ -241,7 +241,7 @@ class Simulator:
 
     # -- relevance ------------------------------------------------------------
 
-    def _context(self) -> ActionContext:
+    def _context(self, *, running: bool = True) -> ActionContext:
         # built-ins, then --param values (secure parameters and the like come
         # from the console), then what the script itself set
         return ActionContext(
@@ -252,8 +252,8 @@ class Simulator:
             site_folder=self.sandbox.site,
             data_folder=self.sandbox.data,
             download_folder=self.sandbox.resolve("__Download"),
-            running=True,
-            start_time=self.start_time,
+            running=running,
+            start_time=self.start_time if running else None,
             restart_pending=self.restart_pending,
             restart_names=tuple(self.restart_names),
             login_pending=self.login_pending,
@@ -269,24 +269,26 @@ class Simulator:
         if m:
             self.restart_pending = True
             name = m.group("name")
-            if name is not None and name not in self.restart_names:
+            if name and name not in self.restart_names:  # `""` names nothing
                 self.restart_names.append(name)
         elif _LOGIN.match(line):
             self.login_pending = True
 
-    def _eval(self, expr: str) -> list[str]:
+    def _eval(self, expr: str, *, running: bool = True) -> list[str]:
         if expr.strip() in self.overrides:
             return [self.overrides[expr.strip()]]
-        return self._evaluate(rewrite(expr, self._context()))
+        return self._evaluate(rewrite(expr, self._context(running=running)))
 
     def evaluate_relevance(self, clauses: list[str]) -> list[dict[str, str]]:
-        """The item's own relevance, with the same action context as its steps
-        (`client folder of current site` is the sandbox's, `--set` applies)."""
+        """The item's own relevance, with the same folders and parameters as its
+        steps (`client folder of current site` is the sandbox's, `--set` applies),
+        but no running action: a client evaluates relevance before any action,
+        so `active of action` fails there and `pending restart` is the machine's."""
         results = []
         for clause in clauses:
             self._progress(f"relevance: {clause}")
             try:
-                answers = self._eval(clause)
+                answers = self._eval(clause, running=False)
                 results.append({"relevance": clause, "result": ", ".join(answers)})
             except SubstitutionError as e:
                 results.append({"relevance": clause, "error": str(e)})
@@ -345,6 +347,8 @@ class Simulator:
             line, msg = e.args if len(e.args) == 2 else (first_line, str(e))
             report.status, report.failed_line, report.message = "failed", line, msg
             return report
+        # a client's action becomes active once its downloads are done
+        self.start_time = datetime.now(UTC)
         stack: list[_Frame] = []
         i = 0
         while i < len(lines):
