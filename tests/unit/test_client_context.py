@@ -385,3 +385,26 @@ def test_download_path_is_the_download_folder_and_name_as_a_string():
 def test_download_path_of_an_unknown_name_is_reported():
     result = simulate("download path (name of file 1)", ctx())
     assert result.unresolved
+
+
+# -- #64 review: what stays as written -----------------------------------------
+
+
+def test_an_indexed_state_property_is_not_the_plain_one():
+    # `pending restart "x" of action` asks about one name; the plain answer is wrong
+    asked = ctx(running=True, restart_pending=True)
+    for expr in ('pending restart "x" of action', 'active "x" of action'):
+        assert text(expr, asked) == expr, expr
+
+
+def test_plural_action_times_are_simulated_too():
+    assert text("active start times of action", ctx(start_time=START)) == (
+        '("Sat, 19 Dec 2026 22:28:52 +0000" as time)'
+    )
+
+
+def test_a_restart_name_matches_as_written_or_decoded():
+    # like a parameter name: the script stored it as written, relevance decodes %xx
+    asked = ctx(running=True, restart_pending=True, restart_names=("a%20b",))
+    assert text('pending restart "a%20b"', asked) == "true"
+    assert text('pending restart "a b"', ctx(running=True, restart_names=("a b",))) == "true"

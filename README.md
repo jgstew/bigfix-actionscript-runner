@@ -266,6 +266,10 @@ always runs.
   requires restart "x"`, and `pending login of action` follows `action
   requires login`. These lines are still only recorded: nothing restarts.
 
+The item's own relevance gets the same parameters and folders but no running
+action, as on a client: `active of action` fails there, and `pending restart`
+is the machine's own answer.
+
 These are rewritten on bigfix-relevance-analyzer's parse tree, so text in
 string literals is never touched. Which inspectors need a running client is
 recorded from real `qna` runs in `tests/data/client_context/`; refresh it with

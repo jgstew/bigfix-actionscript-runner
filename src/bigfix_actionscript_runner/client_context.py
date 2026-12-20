@@ -145,7 +145,10 @@ _RUNNING_ACTION_STATE = {
 }
 # Times of the running action: all of them are the run's start, near enough
 # for "how long has this been running" and for a time stamped into a file name.
-_RUNNING_ACTION_TIMES = frozenset({"active start time", "last active time", "last change time"})
+_RUNNING_ACTION_TIMES = frozenset(
+    {"active start time", "last active time", "last change time"}
+    | {"active start times", "last active times", "last change times"}
+)
 
 
 @dataclass(frozen=True)
@@ -372,7 +375,11 @@ class _Simulator:
             return True
         if isinstance(node, Of) and not node.prop_grouped and isinstance(node.prop, Reference):
             prop = node.prop.phrase
-            if _running_action(node.obj) and self._running_action_property(node, prop):
+            if (
+                _running_action(node.obj)
+                and node.prop.index is None  # `pending restart "x" of action` is one name's
+                and self._running_action_property(node, prop)
+            ):
                 return True
             if (
                 prop == "locked"
@@ -474,12 +481,17 @@ class _Simulator:
         if node.index is None:
             self._replace(node, _boolean(ctx.restart_pending))
             return True
-        name = self._string_value(node.index)
-        if name is None:
+        # like a parameter name: as the script wrote it, then %xx-decoded
+        if isinstance(node.index, StringLiteral):
+            names: tuple[str, ...] = (node.index.content, unquote(node.index.content))
+        else:
+            value = self._parameter_value(node.index)
+            names = (value,) if value is not None else ()
+        if not names:
             self._unresolved(node, "no restart name to look up without evaluating")
             self.stack.append(node.index)
         else:
-            self._replace(node, _boolean(name in ctx.restart_names))
+            self._replace(node, _boolean(any(n in ctx.restart_names for n in names)))
         return True
 
 
