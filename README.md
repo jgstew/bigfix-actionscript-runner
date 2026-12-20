@@ -250,7 +250,21 @@ always runs.
   `--computer-id N`),
 - `data folder(s) of client` and `client folder(s) of current site` point
   at the sandbox's folders (or the real ones with `--no-sandbox`), and
-  `download folder` / `download file "x"` at its `__Download` folder.
+  `download folder` / `download file "x"` at its `__Download` folder, and
+  `download path "x"` is that file's path as a string,
+- the running action's own state:
+  - `active start time`, `last active time` and `last change time of action`
+    are the run's start, the same instant as `action issue date`;
+  - `active of action` is `true`;
+  - `pending`, `waiting for download`, `download failure` and `group leader
+    of action` are `false`;
+  - `locked of action lock state` is `false`,
+- `pending restart` (and `pending restart of action`) is `false` until the
+  script runs `action requires restart` or `action may require restart`. A
+  client checks the system for the latter; the runner can't, so it counts
+  too. `pending restart "x"` and `pending restart names` follow `action
+  requires restart "x"`, and `pending login of action` follows `action
+  requires login`. These lines are still only recorded: nothing restarts.
 
 These are rewritten on bigfix-relevance-analyzer's parse tree, so text in
 string literals is never touched. Which inspectors need a running client is

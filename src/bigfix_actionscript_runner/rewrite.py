@@ -3,7 +3,8 @@
 `parameter "x"` becomes a string literal, `exists parameter "x"` true or
 false, `id of action` / `exit code of action` / `computer id` numbers, and the client data
 folder, the current site's client folder and the download folder point into
-the sandbox. The work is client_context's, on the analyzer's parse tree; the
+the sandbox, and the running action's own state (start time, restart and login
+requests) is filled in. The work is client_context's, on the analyzer's parse tree; the
 regexes below are only the fallback for an expression the analyzer can't
 parse, so such an expression still gets the rewrites it always had.
 """
@@ -11,6 +12,7 @@ parse, so such an expression still gets the rewrites it always had.
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from .client_context import ClientContext, _integer, relevance_string, simulate
 
@@ -27,6 +29,12 @@ class ActionContext:
     site_folder: str = ""
     data_folder: str = ""
     download_folder: str = ""
+    # the running action's own state (#64); see ClientContext
+    running: bool = False
+    start_time: datetime | None = None
+    restart_pending: bool = False
+    restart_names: tuple[str, ...] = ()
+    login_pending: bool = False
 
 
 __all__ = ["ActionContext", "relevance_string", "rewrite"]
@@ -75,6 +83,11 @@ def rewrite(expr: str, ctx: ActionContext, *, folders: bool = True) -> str:
             site_folder=ctx.site_folder if folders else None,
             data_folder=ctx.data_folder if folders else None,
             download_folder=(ctx.download_folder or None) if folders else None,
+            running=ctx.running,
+            start_time=ctx.start_time,
+            restart_pending=ctx.restart_pending,
+            restart_names=ctx.restart_names,
+            login_pending=ctx.login_pending,
         ),
     )
     if simulated.parse_error is None:

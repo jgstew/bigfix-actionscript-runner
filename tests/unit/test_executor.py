@@ -1059,7 +1059,7 @@ def test_a_dry_run_assumes_the_exit_code_for_wait_but_not_for_run(tmp_path):
 
 
 def test_if_and_elseif_directly_followed_by_a_brace(tmp_path):
-    _, s = sim(tmp_path, {"false": "False", "true": "True"})
+    _, s = sim(tmp_path, {"not false": "True", "true": "True"})
     r = s.run("if{false}\nexit 3\nelseif{true}\ndelete a\nendif\n")
     assert r.status == "completed", r.message
     assert outcomes(r) == [(1, "ok"), (2, "skipped"), (3, "ok"), (4, "ok"), (5, "ok")]
@@ -1183,3 +1183,52 @@ def test_a_multi_line_relevance_is_one_progress_line(tmp_path):
     _, s = sim(tmp_path, {"true\nand true": "True"}, progress=seen.append)
     s.evaluate_relevance(["true\nand true"])
     assert seen == ["relevance: true and true"]
+
+
+# --- #64: the running action's own state ------------------------------------
+
+
+def test_pending_restart_follows_the_scripts_restart_commands(tmp_path):
+    calls: list[str] = []
+    _, s = sim(tmp_path, {"false as string": "False", "true as string": "True"}, calls)
+    r = s.run(
+        'parameter "before" = "{pending restart as string}"\n'
+        "action requires restart\n"
+        'parameter "after" = "{pending restart of action as string}"\n'
+    )
+    assert r.status == "completed"
+    assert (s.parameters["before"], s.parameters["after"]) == ("False", "True")
+    assert [o for _, o in outcomes(r)][1] == "noop"  # nothing restarts
+
+
+def test_may_require_restart_counts_and_a_named_restart_is_listed(tmp_path):
+    calls: list[str] = []
+    _, s = sim(tmp_path, {'("kb1") as string': "kb1", "true": "True"}, calls)
+    r = s.run(
+        "action may require restart\n"
+        'action requires restart "kb1"\n'
+        'parameter "n" = "{pending restart names as string}"\n'
+        'continue if {pending restart "kb1"}\n'
+    )
+    assert r.status == "completed", [(x.line, x.outcome, x.detail) for x in r.steps]
+    assert s.parameters["n"] == "kb1"
+
+
+def test_pending_login_of_the_action_follows_requires_login(tmp_path):
+    _, s = sim(tmp_path, {"not false": "True", "true": "True"})
+    r = s.run(
+        "continue if {not pending login of action}\n"
+        "action requires login\n"
+        "continue if {pending login of action}\n"
+    )
+    assert r.status == "completed", [(x.line, x.outcome, x.detail) for x in r.steps]
+
+
+def test_the_action_start_time_is_the_runs(tmp_path):
+    calls: list[str] = []
+    _, s = sim(tmp_path, {}, calls)
+    s.run('// {active start time of action}\nparameter "t" = "{active start time of action}"\n')
+    assert len(calls) == 1
+    assert re.fullmatch(
+        r'\("\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} [+-]\d{4}" as time\)', calls[0]
+    )

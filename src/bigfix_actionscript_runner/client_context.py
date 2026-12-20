@@ -26,9 +26,11 @@ move there unchanged.
 
 from __future__ import annotations
 
+import email.utils
 import functools
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from urllib.parse import unquote
 
 from bigfix_relevance_analyzer import inspectors, try_parse_relevance
@@ -132,6 +134,19 @@ NO_OBJECT_GLOBALS: frozenset[str] = frozenset({"current site"})
 # "of action" and "of active action" are the same action while it runs
 _ACTION = frozenset({"action", "active action"})
 
+# What any running action answers for itself (#64). `group leader` is true only
+# for a baseline's group action, which the runner never is.
+_RUNNING_ACTION_STATE = {
+    "active": "true",
+    "pending": "false",
+    "waiting for download": "false",  # the prefetches are done before line 1
+    "download failure": "false",
+    "group leader": "false",
+}
+# Times of the running action: all of them are the run's start, near enough
+# for "how long has this been running" and for a time stamped into a file name.
+_RUNNING_ACTION_TIMES = frozenset({"active start time", "last active time", "last change time"})
+
 
 @dataclass(frozen=True)
 class ClientContext:
@@ -150,6 +165,18 @@ class ClientContext:
     """``data folder of client``: the client's __BESData."""
     download_folder: str | None = None
     """``download folder``: where the action's prefetches are."""
+    running: bool = False
+    """An action is running, so its own state is known: active, not pending, its
+    downloads done, no baseline's group leader, holding no action lock. False
+    leaves those inspectors as written."""
+    start_time: datetime | None = None
+    """When the action started: its ``active start time`` and the like."""
+    restart_pending: bool = False
+    """``action requires restart`` (or ``may require``) has run: ``pending restart``."""
+    restart_names: tuple[str, ...] = ()
+    """The names given to ``action requires restart "name"``: ``pending restart names``."""
+    login_pending: bool = False
+    """``action requires login`` has run: ``pending login of action``."""
 
 
 @dataclass(frozen=True)
@@ -187,6 +214,23 @@ def relevance_string(value: str) -> str:
 def _integer(value: int) -> str:
     # `-1` is unary minus over 1: parenthesized so it binds as one value
     return str(value) if value >= 0 else f"({value})"
+
+
+def _boolean(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def _time(value: datetime) -> str:
+    # RFC 1123, the form `action issue date` has and qna reads `as time`
+    return f"({relevance_string(email.utils.format_datetime(value))} as time)"
+
+
+def _strings(values: tuple[str, ...]) -> str:
+    """A plural string literal; with no values, a typed empty set of strings."""
+    if not values:
+        # a list, so the empty result is plural like the real inspector's
+        return '((""; "") whose (false))'
+    return "(" + "; ".join(relevance_string(v) for v in values) + ")"
 
 
 def _object(kind: str, phrase: str, path: str) -> str:
@@ -328,6 +372,17 @@ class _Simulator:
             return True
         if isinstance(node, Of) and not node.prop_grouped and isinstance(node.prop, Reference):
             prop = node.prop.phrase
+            if _running_action(node.obj) and self._running_action_property(node, prop):
+                return True
+            if (
+                prop == "locked"
+                and _phrase(node.obj, "action lock state")
+                and node.obj.index is None  # type: ignore[union-attr]
+                and ctx.running
+            ):
+                # the runner never runs under an action lock
+                self._replace(node, "false")
+                return True
             if _running_action(node.obj) and prop in ("id", "ids", "exit code", "exit codes"):
                 value = ctx.action_id if prop in ("id", "ids") else ctx.exit_code
                 if value is None:
@@ -365,6 +420,17 @@ class _Simulator:
         ):
             self._replace(node, _object("folder", node.phrase, ctx.download_folder))
             return True
+        if isinstance(node, Reference) and node.phrase in ("download path", "download paths"):
+            name = self._string_value(node.index)
+            if name is not None and ctx.download_folder is not None:
+                self._replace(node, relevance_string(_join(ctx.download_folder, name)))
+                return True
+            self._unresolved(node, "no download folder or file name to simulate it with")
+            if node.index is not None:
+                self.stack.append(node.index)
+            return True
+        if isinstance(node, Reference) and ctx.running and self._pending_restart(node):
+            return True
         if isinstance(node, Reference) and node.phrase in ("download file", "download files"):
             name = self._string_value(node.index)
             if name is not None and ctx.download_folder is not None:
@@ -375,6 +441,46 @@ class _Simulator:
                 self.stack.append(node.index)
             return True
         return False
+
+    def _running_action_property(self, node: Of, prop: str) -> bool:
+        """`<prop> of action`: the running action's own state, when it is known."""
+        ctx = self.ctx
+        if prop in _RUNNING_ACTION_TIMES:
+            if ctx.start_time is None:
+                self._unresolved(node, "no start time for the action to simulate")
+            else:
+                self._replace(node, _time(ctx.start_time))
+            return True
+        if not ctx.running:
+            return False
+        if prop in _RUNNING_ACTION_STATE:
+            self._replace(node, _RUNNING_ACTION_STATE[prop])
+        elif prop == "pending restart":
+            self._replace(node, _boolean(ctx.restart_pending))
+        elif prop == "pending login":
+            self._replace(node, _boolean(ctx.login_pending))
+        else:
+            return False
+        return True
+
+    def _pending_restart(self, node: Reference) -> bool:
+        """The globals `pending restart`, `pending restart "name"`, `pending restart names`."""
+        ctx = self.ctx
+        if node.phrase in ("pending restart names", "pending restart name") and node.index is None:
+            self._replace(node, _strings(ctx.restart_names))
+            return True
+        if node.phrase != "pending restart":
+            return False
+        if node.index is None:
+            self._replace(node, _boolean(ctx.restart_pending))
+            return True
+        name = self._string_value(node.index)
+        if name is None:
+            self._unresolved(node, "no restart name to look up without evaluating")
+            self.stack.append(node.index)
+        else:
+            self._replace(node, _boolean(name in ctx.restart_names))
+        return True
 
 
 def simulate(expr: str, context: ClientContext) -> Simulation:
