@@ -7,6 +7,7 @@ running client would have produced, from a `ClientContext`, and reports what
 it couldn't.
 """
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -289,3 +290,98 @@ def test_the_absent_objects_are_exactly_what_qna_had_no_object_for():
 
 def test_computer_ids_plural_is_simulated_too():
     assert text("computer ids", ctx(computer_id=7)) == "7"
+
+
+# -- #64: the running action's own state --------------------------------------
+
+START = datetime(2026, 12, 19, 22, 28, 52, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("prop", ["active start time", "last active time", "last change time"])
+def test_the_action_times_are_the_run_start(prop):
+    # the format `action issue date` already uses, which qna reads `as time`
+    assert text(f"{prop} of active action", ctx(start_time=START)) == (
+        '("Sat, 19 Dec 2026 22:28:52 +0000" as time)'
+    )
+    assert text(f"now - {prop} of action < 1 * hour", ctx(start_time=START)) == (
+        'now - ("Sat, 19 Dec 2026 22:28:52 +0000" as time) < 1 * hour'
+    )
+
+
+def test_the_action_times_without_a_start_are_reported():
+    result = simulate("active start time of action", ctx())
+    assert result.text == "active start time of action"
+    assert len(result.unresolved) == 1
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        ("active of action", "true"),
+        ("pending of active action", "false"),
+        ("waiting for download of action", "false"),
+        ("download failure of action", "false"),
+        ("group leader of action", "false"),
+        ("locked of action lock state", "false"),
+        ("pending login of action", "false"),
+        ("pending restart of action", "false"),
+        ("pending restart", "false"),
+        ('pending restart "kb123"', "false"),
+    ],
+)
+def test_a_running_actions_state(expr, expected):
+    assert text(expr, ctx(running=True)) == expected
+
+
+def test_a_running_actions_state_is_unknown_outside_one():
+    for expr in ("active of action", "group leader of action", "pending restart"):
+        result = simulate(expr, ctx())
+        assert result.text == expr, expr
+        assert result.unresolved, expr
+
+
+def test_a_restart_the_script_asked_for_is_pending():
+    asked = ctx(running=True, restart_pending=True, restart_names=("kb123",))
+    assert text("pending restart", asked) == "true"
+    assert text("pending restart of action", asked) == "true"
+    assert text('pending restart "kb123"', asked) == "true"
+    assert text('pending restart "other"', asked) == "false"
+    assert text("pending restart names", asked) == '("kb123")'
+
+
+def test_no_restart_names_is_an_empty_set_of_strings():
+    # relevance has no empty literal; a filtered-out list is a typed, plural empty set
+    # (one filtered string is singular: `concatenation of` it errors in qna)
+    assert text("number of pending restart names", ctx(running=True)) == (
+        'number of ((""; "") whose (false))'
+    )
+
+
+def test_a_login_the_script_asked_for_is_pending():
+    assert text("pending login of action", ctx(running=True, login_pending=True)) == "true"
+
+
+def test_the_global_pending_login_is_left_to_qna():
+    # qna answers it (from the machine), unlike `pending login of <action>`
+    result = simulate("pending login", ctx(running=True))
+    assert (result.text, result.unresolved) == ("pending login", ())
+
+
+def test_a_numbered_action_keeps_its_state_inspectors():
+    result = simulate("active of action 3", ctx(running=True))
+    assert result.text == "active of action 3"
+
+
+# -- #64: download path ---------------------------------------------------------
+
+
+def test_download_path_is_the_download_folder_and_name_as_a_string():
+    assert text('download path "setup.exe"') == '"/sb/site/__Download/setup.exe"'
+    assert text('download path "a.zip"', ctx(download_folder="C:\\sb\\__Download")) == (
+        '"C:\\sb\\__Download\\a.zip"'
+    )
+
+
+def test_download_path_of_an_unknown_name_is_reported():
+    result = simulate("download path (name of file 1)", ctx())
+    assert result.unresolved

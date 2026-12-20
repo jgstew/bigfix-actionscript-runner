@@ -131,6 +131,12 @@ _NOOP_PREFIXES = (
 )
 
 
+_RESTART = re.compile(
+    r'\s*action\s+(?:requires|may\s+require)\s+restart\b(?:\s+"(?P<name>[^"]*)")?', re.IGNORECASE
+)
+_LOGIN = re.compile(r"\s*action\s+requires\s+login\b", re.IGNORECASE)
+
+
 def _starts(low: str, keyword: str) -> bool:
     """`low` starts with the keyword, then whitespace or `{`.
 
@@ -191,8 +197,15 @@ class Simulator:
         self.cache_dir = cache_dir
         self.given_params = dict(params or {})
         self.parameters: dict[str, str] = {}
+        # the action starts now: its issue date and its `active start time`
+        self.start_time = datetime.now(UTC)
         # set by a client before line 1; "Wed, 22 Oct 2026 05:00:00 +0000"
-        self.builtin_params = {"action issue date": email.utils.format_datetime(datetime.now(UTC))}
+        self.builtin_params = {"action issue date": email.utils.format_datetime(self.start_time)}
+        # what `pending restart` and `pending login of action` answer: set by the
+        # script's own `action requires ...` lines, which change nothing here
+        self.restart_pending = False
+        self.restart_names: list[str] = []
+        self.login_pending = False
         self.execute = execute
         self.exit_code = assumed_exit_code
         self.assumed_exit_code = assumed_exit_code
@@ -239,7 +252,27 @@ class Simulator:
             site_folder=self.sandbox.site,
             data_folder=self.sandbox.data,
             download_folder=self.sandbox.resolve("__Download"),
+            running=True,
+            start_time=self.start_time,
+            restart_pending=self.restart_pending,
+            restart_names=tuple(self.restart_names),
+            login_pending=self.login_pending,
         )
+
+    def _note_client_state(self, line: str) -> None:
+        """Remember what `action requires restart` / `login` tell the client.
+
+        `action may require restart` makes a client check the system for a
+        pending restart; the runner can't, so it counts as asked for.
+        """
+        m = _RESTART.match(line)
+        if m:
+            self.restart_pending = True
+            name = m.group("name")
+            if name is not None and name not in self.restart_names:
+                self.restart_names.append(name)
+        elif _LOGIN.match(line):
+            self.login_pending = True
 
     def _eval(self, expr: str) -> list[str]:
         if expr.strip() in self.overrides:
@@ -721,6 +754,7 @@ class Simulator:
 
         if low.startswith(_NOOP_PREFIXES):
             sub = self._sub(text)
+            self._note_client_state(sub)
             self._step(lineno, text, "noop", sub, "recorded, not performed")
             return i
 
