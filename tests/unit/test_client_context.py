@@ -571,7 +571,25 @@ def test_a_server_without_a_port_leaves_the_port():
     assert result.unresolved
 
 
-def test_the_installed_clients_lock_state_wins():
-    assert text("locked of action lock state", ctx(running=True, locked=True)) == "true"
-    # outside an action too: the lock is the client's, not the action's
+def test_a_running_action_is_never_locked():
+    # a locked client wouldn't run the action at all
+    assert text("locked of action lock state", ctx(running=True, locked=True)) == "false"
+
+
+def test_the_installed_clients_lock_answers_outside_an_action():
+    # the item's relevance: the lock is the client's, not the action's
+    assert text("locked of action lock state", ctx(locked=True)) == "true"
     assert text("locked of action lock state", ctx(locked=False)) == "false"
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        ("names of selected server", '"relay.example"'),
+        ("port number of registration server", "52311"),
+        ("port numbers of root server", "443"),
+    ],
+)
+def test_plural_and_port_forms_of_the_servers(expr, expected):
+    servers = {**SERVERS, "root_server": Server("root.example", 443)}
+    assert text(expr, ctx(**servers)) == expected
