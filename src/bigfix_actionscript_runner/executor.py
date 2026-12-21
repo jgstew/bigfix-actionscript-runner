@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .host import HostError
+from .installed_client import InstalledClient
 from .prefetch import (
     AUTO,
     Downloader,
@@ -181,6 +182,7 @@ class Simulator:
         assumed_exit_code: int = 0,
         action_id: int = 1,
         computer_id: int = 1,
+        installed: InstalledClient | None = None,
         runner: Runner | None = None,
         downloader: Downloader | None = AUTO,
         baseline: bool = False,
@@ -211,6 +213,8 @@ class Simulator:
         self.assumed_exit_code = assumed_exit_code
         self.action_id = action_id
         self.computer_id = computer_id
+        # what the target's installed client said about its servers and lock
+        self.installed = installed or InstalledClient()
         self.runner: Runner = runner if runner is not None else self.host.run
         self.downloader = downloader
         self._override: dict[str, str] | None = None
@@ -257,6 +261,10 @@ class Simulator:
             restart_pending=self.restart_pending,
             restart_names=tuple(self.restart_names),
             login_pending=self.login_pending,
+            selected_server=self.installed.selected_server,
+            registration_server=self.installed.registration_server,
+            root_server=self.installed.root_server,
+            locked=self.installed.locked,
         )
 
     def _note_client_state(self, line: str) -> None:

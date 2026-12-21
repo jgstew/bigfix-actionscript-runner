@@ -17,6 +17,8 @@ locally or on an SSH target. Entry point: `bigfix_actionscript_runner.cli:main`.
   - `substitution.py` -- `{expression}` scanning and substitution
   - `rewrite.py` -- action context qna lacks (`parameter "x"`, client folders)
   - `evaluate.py` -- client relevance through bigfix-remote-client-relevance
+  - `client_context.py` -- simulate inspectors only a running client answers
+  - `installed_client.py` -- what the target's installed BES Client says (servers, lock, ID)
   - `host.py` -- the Host protocol and LocalHost: every file operation and command
   - `ssh_host.py` -- SSHHost: the same over SSH (sh -c / sudo -n, or PowerShell)
   - `sandbox.py` -- where paths go: modes full (dry run), client (--execute), off

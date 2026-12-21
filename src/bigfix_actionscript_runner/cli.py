@@ -12,6 +12,7 @@ import typer
 
 from .executor import Report, Simulator
 from .host import Host, HostError, LocalHost
+from .installed_client import InstalledClient, needs_installed_client, read_installed_client
 from .inventory import InventoryChoiceError, host_choice
 from .load import LoadedAction, LoadError, load_action
 from .prefetch import AUTO
@@ -112,11 +113,12 @@ def _print_text(
     report: Report | None,
     force: bool = False,
     computer_id: int = 1,
+    computer_id_source: str = "simulated",
 ) -> None:
     print(f"{action.title}" + (f"  [{action.action_id}]" if action.action_id else ""))
     print(f"Target: {target}")
     if _uses_computer_id(action):
-        print(f"Computer ID: {computer_id} (simulated; --computer-id N to change it)")
+        print(f"Computer ID: {computer_id} ({_COMPUTER_ID_SOURCES[computer_id_source]})")
     if sandbox is not None:
         print(_sandbox_line(sandbox))
     if sandbox is not None and sandbox.mode != "full":
@@ -250,13 +252,14 @@ def simulate(
         int, typer.Option(help="Exit code assumed for wait commands that aren't run")
     ] = 0,
     computer_id: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--computer-id",
             metavar="N",
-            help="The simulated `computer id` (a real client's comes from its server)",
+            help="The simulated `computer id`: by default the installed client's, else 1",
+            show_default=False,
         ),
-    ] = 1,
+    ] = None,
     no_download: Annotated[
         bool,
         typer.Option("--no-download", help="Placeholder files instead of downloading prefetches"),
@@ -352,16 +355,13 @@ def simulate(
 
     pre = None if no_preflight else preflight(path)
     target = ssh or "local"
+    cid = _computer_id(computer_id, InstalledClient())
     if pre is not None and pre.errors:
         sandbox = None
         if as_json:
-            print(
-                json.dumps(
-                    _payload(action, target, sandbox, pre, None, None, computer_id), indent=2
-                )
-            )
+            print(json.dumps(_payload(action, target, sandbox, pre, None, None, *cid), indent=2))
         else:
-            _print_text(action, target, sandbox, pre, None, None, computer_id=computer_id)
+            _print_text(action, target, sandbox, pre, None, None, False, *cid)
             print("\nPreflight found errors; nothing was run (use --no-preflight to run anyway).")
         raise typer.Exit(EXIT_PREFLIGHT)
 
@@ -386,6 +386,13 @@ def simulate(
         sandbox = _make_sandbox(
             host, evaluate, execute, no_sandbox, site, sandbox_dir, target, as_json
         )
+        # read-only: what the target's own client says, when the action asks
+        installed = (
+            read_installed_client(evaluate, host)
+            if needs_installed_client((action.script, *action.relevance))
+            else InstalledClient()
+        )
+        cid = _computer_id(computer_id, installed)
         simulator = Simulator(
             sandbox,
             evaluate,
@@ -393,7 +400,8 @@ def simulate(
             params=params,
             execute=execute,
             assumed_exit_code=exit_code,
-            computer_id=computer_id,
+            computer_id=cid[0],
+            installed=installed,
             progress=None if quiet or not _stderr_is_a_terminal() else _show_progress,
             downloader=None if no_download else AUTO,
             baseline=not no_baseline,
@@ -410,11 +418,9 @@ def simulate(
         host.close()
         _close(evaluate)
     if as_json:
-        print(
-            json.dumps(_payload(action, target, sandbox, pre, rel, report, computer_id), indent=2)
-        )
+        print(json.dumps(_payload(action, target, sandbox, pre, rel, report, *cid), indent=2))
     else:
-        _print_text(action, target, sandbox, pre, rel, report, force, computer_id)
+        _print_text(action, target, sandbox, pre, rel, report, force, *cid)
     if report is None:
         raise typer.Exit(EXIT_NOT_RELEVANT)
     raise typer.Exit(EXIT_FAILED if report.status == "failed" else EXIT_OK)
@@ -496,6 +502,21 @@ def _uses_computer_id(action: LoadedAction) -> bool:
 
 _COMPUTER_ID = re.compile(r"\bcomputer\s+ids?\b", re.IGNORECASE)
 
+_COMPUTER_ID_SOURCES = {
+    "--computer-id": "simulated, from --computer-id",
+    "installed client": "from the installed client; --computer-id N to change it",
+    "simulated": "simulated; --computer-id N to change it",
+}
+
+
+def _computer_id(given: int | None, installed: InstalledClient) -> tuple[int, str]:
+    """`computer id` and where it came from: the flag, the target's client, or 1."""
+    if given is not None:
+        return given, "--computer-id"
+    if installed.computer_id is not None:
+        return installed.computer_id, "installed client"
+    return 1, "simulated"
+
 
 def _payload(
     action: LoadedAction,
@@ -505,12 +526,14 @@ def _payload(
     relevance: list[dict[str, str]] | None,
     report: Report | None,
     computer_id: int = 1,
+    computer_id_source: str = "simulated",
 ) -> dict[str, object]:
     return {
         "title": action.title,
         "action": action.action_id,
         "target": target,
         "computer_id": computer_id,
+        "computer_id_source": computer_id_source,
         "sandbox": sandbox.root if sandbox else None,
         "sandbox_mode": sandbox.mode if sandbox else None,
         "preflight": asdict(pre) if pre is not None else None,

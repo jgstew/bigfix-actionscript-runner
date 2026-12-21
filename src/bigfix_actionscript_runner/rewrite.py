@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .client_context import ClientContext, _integer, relevance_string, simulate
+from .client_context import ClientContext, Server, _integer, relevance_string, simulate
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +36,11 @@ class ActionContext:
     restart_pending: bool = False
     restart_names: tuple[str, ...] = ()
     login_pending: bool = False
+    # what the target's installed client said (#64)
+    selected_server: Server | None = None
+    registration_server: Server | None = None
+    root_server: Server | None = None
+    locked: bool | None = None
 
 
 __all__ = ["ActionContext", "relevance_string", "rewrite"]
@@ -89,6 +94,10 @@ def rewrite(expr: str, ctx: ActionContext, *, folders: bool = True) -> str:
             restart_pending=ctx.restart_pending,
             restart_names=ctx.restart_names,
             login_pending=ctx.login_pending,
+            selected_server=ctx.selected_server,
+            registration_server=ctx.registration_server,
+            root_server=ctx.root_server,
+            locked=ctx.locked,
         ),
     )
     if simulated.parse_error is None:
