@@ -9,7 +9,9 @@ import pytest
 from typer.testing import CliRunner
 
 from bigfix_actionscript_runner import cli
+from bigfix_actionscript_runner.client_context import Server
 from bigfix_actionscript_runner.host import HostError, LocalHost
+from bigfix_actionscript_runner.installed_client import InstalledClient
 from bigfix_actionscript_runner.substitution import SubstitutionError
 
 runner = CliRunner()
@@ -87,6 +89,15 @@ def fake(monkeypatch):
         return LocalHost()  # the "target" is this machine, so tests can look at it
 
     monkeypatch.setattr(cli, "build_host", build_host)
+    # never this machine's own client: tests set record["installed"] to pretend one
+    record["installed"] = InstalledClient()
+    record["read_installed"] = 0
+
+    def read_installed_client(evaluate, host):
+        record["read_installed"] += 1
+        return record["installed"]
+
+    monkeypatch.setattr(cli, "read_installed_client", read_installed_client)
     return record
 
 
@@ -809,6 +820,49 @@ def test_the_computer_id_line_is_left_out_when_the_action_does_not_use_it(tmp_pa
     r = runner.invoke(cli.app, [str(write(tmp_path)), "--sandbox", str(tmp_path / "sb")])
     assert r.exit_code == 0, r.output
     assert "Computer ID" not in r.output
+
+
+# -- the installed client (#64) ---------------------------------------------------------
+
+
+def test_the_installed_clients_computer_id_is_used_and_labeled(tmp_path, fake):
+    fake["installed"] = InstalledClient(computer_id=7654321)
+    script = write(tmp_path, "c.bas", 'parameter "c" = "{computer id}"\n')
+    r = runner.invoke(cli.app, [str(script)])
+    assert "7654321" in fake["calls"]  # (the fake has no answer for it: the run fails)
+    assert "Computer ID: 7654321 (from the installed client" in r.output
+    r = runner.invoke(cli.app, [str(script), "--json"])
+    payload = json.loads(r.output)
+    assert (payload["computer_id"], payload["computer_id_source"]) == (7654321, "installed client")
+
+
+def test_computer_id_wins_over_the_installed_client(tmp_path, fake):
+    fake["installed"] = InstalledClient(computer_id=7654321)
+    script = write(tmp_path, "c.bas", 'parameter "c" = "{computer id}"\n')
+    r = runner.invoke(cli.app, [str(script), "--computer-id", "5", "--json"])
+    payload = json.loads(r.output)
+    assert (payload["computer_id"], payload["computer_id_source"]) == (5, "--computer-id")
+    assert "7654321" not in fake["calls"]
+
+
+def test_without_an_installed_id_it_is_simulated(tmp_path, fake):
+    script = write(tmp_path, "c.bas", 'parameter "c" = "{computer id}"\n')
+    payload = json.loads(runner.invoke(cli.app, [str(script), "--json"]).output)
+    assert (payload["computer_id"], payload["computer_id_source"]) == (1, "simulated")
+
+
+def test_the_installed_clients_servers_reach_the_expressions(tmp_path, fake):
+    fake["installed"] = InstalledClient(selected_server=Server("relay.example", 52311))
+    script = write(tmp_path, "s.bas", 'parameter "s" = "{name of selected server}"\n')
+    r = runner.invoke(cli.app, [str(script)])
+    assert r.exit_code == 0, r.output
+    assert '"relay.example"' in fake["calls"]
+
+
+def test_the_installed_client_is_read_only_when_the_action_asks(tmp_path, fake):
+    r = runner.invoke(cli.app, [str(write(tmp_path)), "--sandbox", str(tmp_path / "sb")])
+    assert r.exit_code == 0, r.output
+    assert fake["read_installed"] == 0
 
 
 # -- progress on stderr (#27) ----------------------------------------------------------

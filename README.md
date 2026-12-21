@@ -119,7 +119,7 @@ Completed
 | `--param NAME=VALUE` | An action parameter's value (repeatable): for an `action parameter query` (otherwise its default is used), a secure parameter, or any parameter a console would set. A `parameter` line in the script still sets its own. |
 | `--set 'EXPR=>VALUE'` | Fixed answer for an expression as written in the action (repeatable), e.g. for an inspector the target doesn't have. |
 | `--exit-code N` | Exit code assumed for `wait` commands that aren't run (default 0). |
-| `--computer-id N` | The simulated `computer id` (default 1; a real client's comes from its server). Shown in the trace header when the action uses it, and in the JSON report. |
+| `--computer-id N` | The simulated `computer id`. By default it's the installed client's own ID when the target has a BigFix client (read from the registry on Windows, the agent's plist on macOS), else 1. Shown in the trace header when the action uses it, with where it came from, and in the JSON report (`computer_id`, `computer_id_source`). |
 | `--force` | Run even when the item's relevance isn't True on the target (it is still evaluated and shown). |
 | `--no-baseline` | Skip the up-front evaluation of every expression (each is still evaluated at its step). |
 | `--no-download` | Placeholder files instead of downloading prefetches. |
@@ -265,6 +265,23 @@ always runs.
   too. `pending restart "x"` and `pending restart names` follow `action
   requires restart "x"`, and `pending login of action` follows `action
   requires login`. These lines are still only recorded: nothing restarts.
+
+When the target has a BigFix client installed, and the action uses one of
+these, the runner reads that client's settings once at the start (read-only
+relevance and a file read):
+
+- `name of selected server` and `port number of selected server` are the
+  relay the client gets content from (`__RelayServer1`, then its failover
+  relay, then the root server),
+- `name of registration server` is the one it registered through,
+- `host name of root server` is the root server,
+- `locked of action lock state` is the client's `__LockState`,
+- `computer id` is the client's own ID (see `--computer-id`). Linux clients
+  keep it in `besclient.config`, which isn't read yet, so there it's 1.
+
+Without an installed client these are left as written, and qna answers
+"No inspector context" (`locked of action lock state` is `false` while the
+action runs).
 
 The item's own relevance gets the same parameters and folders but no running
 action, as on a client: `active of action` fails there, and `pending restart`

@@ -152,6 +152,24 @@ _RUNNING_ACTION_TIMES = frozenset(
 
 
 @dataclass(frozen=True)
+class Server:
+    """A BigFix server or relay, as a client's settings name it."""
+
+    host: str
+    port: int | None = None
+
+
+# `<property> of <global>` that a client answers from the server it talks to:
+# each maps to the ClientContext field and what of the Server it reads
+_SERVER_PROPERTIES = {
+    ("name", "selected server"): ("selected_server", "host"),
+    ("port number", "selected server"): ("selected_server", "port"),
+    ("name", "registration server"): ("registration_server", "host"),
+    ("host name", "root server"): ("root_server", "host"),
+}
+
+
+@dataclass(frozen=True)
 class ClientContext:
     """What a running client would answer. ``None`` means unknown: left as written."""
 
@@ -180,6 +198,14 @@ class ClientContext:
     """The names given to ``action requires restart "name"``: ``pending restart names``."""
     login_pending: bool = False
     """``action requires login`` has run: ``pending login of action``."""
+    selected_server: Server | None = None
+    """The relay (or server) the client gets its content from."""
+    registration_server: Server | None = None
+    """The relay (or server) the client registered through."""
+    root_server: Server | None = None
+    locked: bool | None = None
+    """The client's action lock, when an installed client says; unknown is
+    unlocked while an action runs (the runner never runs under a lock)."""
 
 
 @dataclass(frozen=True)
@@ -385,10 +411,17 @@ class _Simulator:
                 prop == "locked"
                 and _phrase(node.obj, "action lock state")
                 and node.obj.index is None  # type: ignore[union-attr]
-                and ctx.running
+                and (ctx.locked is not None or ctx.running)
             ):
-                # the runner never runs under an action lock
-                self._replace(node, "false")
+                # the client's own lock when known; the runner never runs under one
+                self._replace(node, _boolean(bool(ctx.locked)))
+                return True
+            if (
+                isinstance(node.obj, Reference)
+                and node.obj.index is None
+                and node.prop.index is None
+                and self._server_property(node, prop, node.obj.phrase)
+            ):
                 return True
             if _running_action(node.obj) and prop in ("id", "ids", "exit code", "exit codes"):
                 value = ctx.action_id if prop in ("id", "ids") else ctx.exit_code
@@ -468,6 +501,20 @@ class _Simulator:
             self._replace(node, _boolean(ctx.login_pending))
         else:
             return False
+        return True
+
+    def _server_property(self, node: Of, prop: str, obj: str) -> bool:
+        """`name of selected server` and the like, from the installed client's settings."""
+        entry = _SERVER_PROPERTIES.get((prop, obj))
+        if entry is None:
+            return False
+        field_name, part = entry
+        server: Server | None = getattr(self.ctx, field_name)
+        value = getattr(server, part) if server is not None else None
+        if value is None:
+            # leave it: the walk reports a no-context global; qna answers the rest
+            return False
+        self._replace(node, relevance_string(value) if part == "host" else _integer(value))
         return True
 
     def _pending_restart(self, node: Reference) -> bool:

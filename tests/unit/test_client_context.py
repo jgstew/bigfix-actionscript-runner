@@ -16,6 +16,7 @@ from bigfix_actionscript_runner.client_context import (
     NO_CONTEXT_INSPECTORS,
     NO_OBJECT_GLOBALS,
     ClientContext,
+    Server,
     simulate,
 )
 
@@ -525,3 +526,52 @@ def test_a_parameter_without_a_name_is_left_to_the_evaluator():
     assert [(u.text, u.reason) for u in result.unresolved] == [
         ("parameter", "needs a running BigFix client; no value to simulate it with")
     ]
+
+
+# -- #64: what an installed client says ------------------------------------------
+
+SERVERS = {
+    "selected_server": Server("relay.example", 52311),
+    "registration_server": Server("reg.example", 52311),
+    "root_server": Server("root.example", None),
+}
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        ("name of selected server", '"relay.example"'),
+        ("port number of selected server", "52311"),
+        ("name of registration server", '"reg.example"'),
+        ("host name of root server", '"root.example"'),
+        (
+            'name of selected server & ":" & port number of selected server as string',
+            '"relay.example" & ":" & 52311 as string',
+        ),
+    ],
+)
+def test_the_servers_the_installed_client_names(expr, expected):
+    assert text(expr, ctx(**SERVERS)) == expected
+
+
+def test_an_unknown_server_is_reported():
+    result = simulate("name of selected server", ctx())
+    assert result.text == "name of selected server"
+    assert result.unresolved
+
+
+def test_other_server_properties_are_left_as_written():
+    for expr in ("id of root server", "version of registration server"):
+        assert text(expr, ctx(**SERVERS)) == expr, expr
+
+
+def test_a_server_without_a_port_leaves_the_port():
+    result = simulate("port number of selected server", ctx(selected_server=Server("r", None)))
+    assert result.text == "port number of selected server"
+    assert result.unresolved
+
+
+def test_the_installed_clients_lock_state_wins():
+    assert text("locked of action lock state", ctx(running=True, locked=True)) == "true"
+    # outside an action too: the lock is the client's, not the action's
+    assert text("locked of action lock state", ctx(locked=False)) == "false"
