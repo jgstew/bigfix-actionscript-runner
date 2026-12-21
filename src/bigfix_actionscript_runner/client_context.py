@@ -162,10 +162,14 @@ class Server:
 # `<property> of <global>` that a client answers from the server it talks to:
 # each maps to the ClientContext field and what of the Server it reads
 _SERVER_PROPERTIES = {
-    ("name", "selected server"): ("selected_server", "host"),
-    ("port number", "selected server"): ("selected_server", "port"),
-    ("name", "registration server"): ("registration_server", "host"),
-    ("host name", "root server"): ("root_server", "host"),
+    (prop, obj): (field_name, part)
+    for obj, field_name, name in (
+        ("selected server", "selected_server", "name"),
+        ("registration server", "registration_server", "name"),
+        ("root server", "root_server", "host name"),
+    )
+    for prop, part in ((name, "host"), (name + "s", "host"))
+    + (("port number", "port"), ("port numbers", "port"))
 }
 
 
@@ -204,8 +208,8 @@ class ClientContext:
     """The relay (or server) the client registered through."""
     root_server: Server | None = None
     locked: bool | None = None
-    """The client's action lock, when an installed client says; unknown is
-    unlocked while an action runs (the runner never runs under a lock)."""
+    """The installed client's action lock, for the item's relevance. While an
+    action runs it is unlocked whatever this says: a locked client wouldn't run it."""
 
 
 @dataclass(frozen=True)
@@ -413,8 +417,9 @@ class _Simulator:
                 and node.obj.index is None  # type: ignore[union-attr]
                 and (ctx.locked is not None or ctx.running)
             ):
-                # the client's own lock when known; the runner never runs under one
-                self._replace(node, _boolean(bool(ctx.locked)))
+                # a locked client wouldn't run the action at all; outside one (the
+                # item's relevance) it is the installed client's own lock
+                self._replace(node, _boolean(not ctx.running and bool(ctx.locked)))
                 return True
             if (
                 isinstance(node.obj, Reference)

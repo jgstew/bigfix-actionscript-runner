@@ -275,7 +275,9 @@ relevance and a file read):
   relay, then the root server),
 - `name of registration server` is the one it registered through,
 - `host name of root server` is the root server,
-- `locked of action lock state` is the client's `__LockState`,
+- `locked of action lock state` in the item's relevance is the client's
+  `__LockState` (inside the action it stays `false`: a locked client wouldn't
+  run it),
 - `computer id` is the client's own ID (see `--computer-id`). Linux clients
   keep it in `besclient.config`, which isn't read yet, so there it's 1.
 

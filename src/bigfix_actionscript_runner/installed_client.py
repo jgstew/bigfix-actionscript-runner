@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
+from xml.parsers.expat import ExpatError
 
 from .client_context import Server
 from .host import Host, HostError
@@ -43,8 +44,9 @@ _REGISTERED = "__Relay_Control_Server1"
 _LOCK = "__LockState"
 _SETTINGS = (_RELAY, _FAILOVER, _ROOT, _REGISTERED, _LOCK)
 
+# `| ""`: a setting whose value errors mustn't take every other answer with it
 SETTINGS_QUERY = (
-    "(name of it, value of it) of settings whose ("
+    '(name of it, (value of it | "")) of settings whose ('
     + " or ".join(f'name of it = "{name}"' for name in _SETTINGS)
     + ") of client"
 )
@@ -81,8 +83,15 @@ def needs_installed_client(texts: Iterable[str]) -> bool:
     return any(_NEEDS.search(t) for t in texts)
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
 def server_from_url(url: str) -> Server | None:
-    """`http://relay:52311/bfmirror/downloads` is the server `relay`, port 52311."""
+    """`http://relay:52311/bfmirror/downloads` is the server `relay`, port 52311.
+
+    The host keeps its case (urlsplit's `hostname` lowercases it, and relevance
+    compares strings case-sensitively); no port is the scheme's.
+    """
     try:
         parts = urlsplit(url.strip())
         port = parts.port
@@ -90,7 +99,12 @@ def server_from_url(url: str) -> Server | None:
         return None
     if not parts.scheme or not parts.hostname:
         return None
-    return Server(parts.hostname, port)
+    host = parts.netloc.rpartition("@")[2]
+    if host.startswith("["):  # an IPv6 literal
+        host = host[1 : host.index("]")]
+    else:
+        host = host.partition(":")[0]
+    return Server(host, port if port is not None else _DEFAULT_PORTS.get(parts.scheme.lower()))
 
 
 def _lock(value: str | None) -> bool | None:
@@ -136,7 +150,7 @@ def _read_computer_id(evaluate: Evaluate, host: Host) -> int | None:
     try:
         agent = plistlib.loads(host.read_bytes(MAC_PLIST))
         return _computer_id(agent["Options"]["GlobalOptions"]["ComputerId"]["Value"])
-    except (plistlib.InvalidFileException, KeyError, TypeError, ValueError):
+    except (plistlib.InvalidFileException, ExpatError, KeyError, TypeError, ValueError):
         log.debug("no ComputerId in %s", MAC_PLIST, exc_info=True)
         return None
 

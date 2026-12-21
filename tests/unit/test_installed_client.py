@@ -34,9 +34,22 @@ REGISTERED = "http://reg.example:52311"
 # -- settings -----------------------------------------------------------------
 
 
+def test_a_host_name_keeps_its_case():
+    # relevance `=` on strings is case-sensitive: the name as the client has it
+    assert server_from_url("https://Relay.Example.com:52311/x") == Server(
+        "Relay.Example.com", 52311
+    )
+    assert server_from_url("http://user@Relay:8080/") == Server("Relay", 8080)
+    assert server_from_url("http://[fe80::1]:52311/") == Server("fe80::1", 52311)
+
+
+def test_a_url_without_a_port_has_its_schemes():
+    assert server_from_url("http://relay/") == Server("relay", 80)
+    assert server_from_url("https://relay/") == Server("relay", 443)
+
+
 def test_a_url_is_a_host_and_port():
     assert server_from_url(RELAY) == Server("relay.example", 52311)
-    assert server_from_url("http://relay.example/bfmirror") == Server("relay.example", None)
     assert server_from_url("") is None
     assert server_from_url("not a url") is None
 
@@ -143,6 +156,17 @@ def test_the_windows_computer_id_is_in_the_registry():
 )
 def test_no_readable_computer_id_is_none(files):
     assert read_installed_client(evaluator({}), FakeHost(files=files)).computer_id is None
+
+
+def test_a_corrupt_plist_is_no_id():
+    truncated = b'<?xml version="1.0"?><plist><dict><key>a</key>'
+    host = FakeHost(files={MAC_PLIST: truncated})
+    assert read_installed_client(evaluator({}), host).computer_id is None
+
+
+def test_a_setting_without_a_value_does_not_lose_the_others():
+    # `value of it | ""`: one setting whose value errors still answers the rest
+    assert '| ""' in SETTINGS_QUERY
 
 
 def test_no_client_is_nothing_at_all():
