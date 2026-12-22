@@ -13,6 +13,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 import pytest
 
 from bigfix_actionscript_runner.client_context import Server
+from bigfix_actionscript_runner.host import HostError
 from bigfix_actionscript_runner.installed_client import (
     MAC_PLIST,
     SETTINGS_QUERY,
@@ -187,3 +188,25 @@ def test_no_client_is_nothing_at_all():
 )
 def test_the_client_is_read_only_when_the_action_asks(text, needed):
     assert needs_installed_client([text]) is needed
+
+
+def test_a_url_with_a_bad_port_is_no_server():
+    assert server_from_url("http://relay:notaport/") is None
+    assert server_from_url("http://relay:99999/") is None
+
+
+def test_a_windows_client_without_a_stored_id_is_no_id():
+    # the registry query fails like any relevance: no ID, the settings still count
+    evaluate = evaluator({SETTINGS_QUERY: [f"__RelayServer1, {RELAY}"]})
+    client = read_installed_client(evaluate, FakeHost(pure=PureWindowsPath))
+    assert client.computer_id is None
+    assert client.selected_server == Server("relay.example", 52311)
+
+
+def test_an_unreadable_plist_is_no_id():
+    class Unreadable(FakeHost):
+        def read_bytes(self, path):
+            raise HostError(f"{path}: Permission denied")
+
+    host = Unreadable(files={MAC_PLIST: b""})
+    assert read_installed_client(evaluator({}), host).computer_id is None
