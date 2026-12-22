@@ -242,6 +242,15 @@ def test_parse_reports_why_bigfix_prefetch_refused_the_line():
         parse_prefetch("prefetch garbage")
 
 
+def test_parse_without_a_reason_from_bigfix_prefetch(monkeypatch):
+    from bigfix_prefetch import prefetch_validate
+
+    monkeypatch.setattr(prefetch_validate, "validate_prefetch", lambda text: False)
+    line = f"prefetch a.tgz sha1:{SHA1} size:11 {URL}"
+    with pytest.raises(PrefetchError, match=rf"^invalid prefetch: could not be parsed: {line}$"):
+        parse_prefetch(line)
+
+
 def test_as_bigfix_prefetch_leaves_out_what_is_unknown():
     assert PrefetchItem("a", URL).as_bigfix_prefetch() == {"file_name": "a", "download_url": URL}
     assert PrefetchItem("a", URL, 0, None, SHA256).as_bigfix_prefetch() == {

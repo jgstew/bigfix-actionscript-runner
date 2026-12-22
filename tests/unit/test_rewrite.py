@@ -5,7 +5,12 @@ action` and the client/site folders are replaced with literals pointing into
 the sandbox.
 """
 
-from bigfix_actionscript_runner.rewrite import ActionContext, relevance_string, rewrite
+from bigfix_actionscript_runner.rewrite import (
+    ActionContext,
+    _rewrite_regex,
+    relevance_string,
+    rewrite,
+)
 
 
 def ctx(**kw):
@@ -123,22 +128,34 @@ def test_the_computer_id_regex_fallback_keeps_other_inspectors_and_negative_ids(
 
 
 # -- characterization (#68): pinned before this code moves upstream -----------
+# These go through the regex fallback: `regex` checks that they still do, so
+# an analyzer that parses one of them later fails here instead of silently
+# testing the AST path.
 
 
-def test_the_regex_fallback_can_leave_folders_alone():
+def regex(expr, context, caplog, **kw):
+    caplog.clear()
+    with caplog.at_level("DEBUG", logger="bigfix_actionscript_runner.rewrite"):
+        out = rewrite(expr, context, **kw)
+    assert "falling back to the regex rewrite" in caplog.text, expr
+    return out
+
+
+def test_the_regex_fallback_can_leave_folders_alone(caplog):
     expr = "client folder of current site and ("
-    assert rewrite(expr, ctx()) == 'folder "/sb/site" and ('
-    assert rewrite(expr, ctx(), folders=False) == expr
+    assert regex(expr, ctx(), caplog) == 'folder "/sb/site" and ('
+    assert regex(expr, ctx(), caplog, folders=False) == expr
 
 
-def test_the_regex_fallback_leaves_string_literals_and_unknown_parameters():
-    assert rewrite('"parameter" & parameter "q" & parameter "nope" &', ctx()) == (
+def test_the_regex_fallback_leaves_string_literals_and_unknown_parameters(caplog):
+    assert regex('"parameter" & parameter "q" & parameter "nope" &', ctx(), caplog) == (
         '"parameter" & "say %22hi%22 100%25" & parameter "nope" &'
     )
-    assert rewrite('parameter "q" of action &', ctx()) == '"say %22hi%22 100%25" &'
-    # a trailing `parameter` with no name after it is left as written
-    assert rewrite("x & parameter", ctx()) == "x & parameter"
+    assert regex('parameter "q" of action &', ctx(), caplog) == '"say %22hi%22 100%25" &'
+    # a trailing `parameter` with no name after it is left as written (it
+    # parses, so rewrite() leaves it to the AST: call the fallback directly)
+    assert _rewrite_regex("x & parameter", ctx()) == "x & parameter"
 
 
-def test_the_regex_fallback_does_not_escape_control_characters():
-    assert rewrite('parameter "t" &', ctx(parameters={"t": "a\tb"})) == '"a\tb" &'
+def test_the_regex_fallback_does_not_escape_control_characters(caplog):
+    assert regex('parameter "t" &', ctx(parameters={"t": "a\tb"}), caplog) == '"a\tb" &'

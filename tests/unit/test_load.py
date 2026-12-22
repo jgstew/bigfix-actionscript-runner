@@ -231,3 +231,51 @@ def test_the_first_content_element_wins(tmp_path):
     two = """<BES><Analysis><Title>A</Title></Analysis><Task><Title>T</Title></Task></BES>"""
     with pytest.raises(LoadError, match="this Analysis has no action"):
         load_action(write(tmp_path, "t.bes", two))
+
+
+@pytest.mark.parametrize("name", ["t.txt", "t.bes"])
+def test_a_file_that_is_not_utf8_is_a_decode_error_not_a_load_error(tmp_path, name):
+    path = tmp_path / name
+    path.write_bytes(b"x \xe9 y")  # a Latin-1 byte, not UTF-8
+    with pytest.raises(UnicodeDecodeError):
+        load_action(path)
+
+
+def test_only_crlf_is_normalized_a_lone_cr_stays(tmp_path):
+    path = tmp_path / "t.txt"
+    path.write_bytes(b"a\rb\r\nc")
+    assert load_action(path).script == "a\rb\nc"
+
+
+def test_the_title_is_stripped(tmp_path):
+    bes = TASK.replace("<Title>My Task</Title>", "<Title>  My Task \n</Title>")
+    assert load_action(write(tmp_path, "t.bes", bes)).title == "My Task"
+
+
+def test_messages_for_an_action_without_an_id(tmp_path):
+    other = """<BES><Task><DefaultAction><ActionScript MIMEType="application/x-sh">x</ActionScript>
+</DefaultAction></Task></BES>"""
+    with pytest.raises(LoadError, match=r"^the action is a application/x-sh script"):
+        load_action(write(tmp_path, "m.bes", other))
+    missing = "<BES><Task><DefaultAction></DefaultAction></Task></BES>"
+    with pytest.raises(LoadError, match=r"^None has no ActionScript$"):
+        load_action(write(tmp_path, "n.bes", missing))
+
+
+@pytest.mark.parametrize(("start", "expected"), [(1996, True), (1997, False)])
+def test_is_bes_text_looks_for_bes_in_the_first_2000_chars(start, expected):
+    # "<bes" at 1996 ends exactly at char 2000; at 1997 it is cut off
+    assert is_bes_text("<?xml?>" + " " * (start - 7) + "<BES>") is expected
+
+
+def test_first_line_is_where_the_script_text_first_appears(tmp_path):
+    """Found with raw.find(script): text equal to the script earlier in the
+    file (here the Title) wins over the ActionScript itself (line 3)."""
+    bes = """<BES><Task><Title>wait x</Title>
+<DefaultAction ID="A"><ActionScript>
+wait x</ActionScript></DefaultAction></Task></BES>"""
+    assert load_action(write(tmp_path, "t.bes", bes)).first_line == 1
+    assert (
+        load_action(write(tmp_path, "u.bes", bes.replace("<Title>wait x", "<Title>T"))).first_line
+        == 3
+    )
