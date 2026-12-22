@@ -433,6 +433,15 @@ def test_a_literal_name_is_tried_as_written_then_utf8_decoded():
     assert text('parameter "%C3%A9"', ctx(parameters={"é": "u"})) == '"u"'
     assert text('parameter "%E9"', ctx(parameters={"é": "l"})) == 'parameter "%E9"'
     assert text('parameter "%E9"', ctx(parameters={"\ufffd": "r"})) == '"r"'
+    # unquote, not unquote_plus: `+` stays a plus
+    assert text('parameter "a+b"', ctx(parameters={"a b": "space"})) == 'parameter "a+b"'
+    assert text('parameter "a+b"', ctx(parameters={"a+b": "plus"})) == '"plus"'
+    # decoded once: %25 becomes a `%` that is not decoded again
+    assert text('parameter "%2541"', ctx(parameters={"%41": "once"})) == '"once"'
+    assert text('parameter "%2541"', ctx(parameters={"A": "twice"})) == 'parameter "%2541"'
+    # a malformed escape is kept as written while the rest is decoded
+    assert text('parameter "%zz%41"', ctx(parameters={"%zzA": "v"})) == '"v"'
+    assert text('parameter "5%%41"', ctx(parameters={"5%A": "v"})) == '"v"'
 
 
 def test_download_names_are_utf8_decoded_too():
@@ -507,4 +516,12 @@ def test_simulate_reports_replacements_in_order():
     assert [(r.start, r.end, r.text) for r in result.replaced] == [
         (0, 19, '"yr.tar.gz"'),
         (22, 38, '"/sb/tmp"'),
+    ]
+
+
+def test_a_parameter_without_a_name_is_left_to_the_evaluator():
+    result = simulate("x & parameter", ctx())
+    assert result.text == "x & parameter"
+    assert [(u.text, u.reason) for u in result.unresolved] == [
+        ("parameter", "needs a running BigFix client; no value to simulate it with")
     ]
