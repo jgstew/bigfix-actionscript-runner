@@ -120,3 +120,25 @@ def test_the_computer_id_regex_fallback_keeps_other_inspectors_and_negative_ids(
         "downloader computer id of x and ("
     )
     assert rewrite("computer id as string and (", ctx(computer_id=-5)) == "(-5) as string and ("
+
+
+# -- characterization (#68): pinned before this code moves upstream -----------
+
+
+def test_the_regex_fallback_can_leave_folders_alone():
+    expr = "client folder of current site and ("
+    assert rewrite(expr, ctx()) == 'folder "/sb/site" and ('
+    assert rewrite(expr, ctx(), folders=False) == expr
+
+
+def test_the_regex_fallback_leaves_string_literals_and_unknown_parameters():
+    assert rewrite('"parameter" & parameter "q" & parameter "nope" &', ctx()) == (
+        '"parameter" & "say %22hi%22 100%25" & parameter "nope" &'
+    )
+    assert rewrite('parameter "q" of action &', ctx()) == '"say %22hi%22 100%25" &'
+    # a trailing `parameter` with no name after it is left as written
+    assert rewrite("x & parameter", ctx()) == "x & parameter"
+
+
+def test_the_regex_fallback_does_not_escape_control_characters():
+    assert rewrite('parameter "t" &', ctx(parameters={"t": "a\tb"})) == '"a\tb" &'

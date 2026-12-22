@@ -125,7 +125,9 @@ def _rewrite_regex(expr: str, ctx: ActionContext, *, folders: bool = True) -> st
             tail = m.group(0) if m else ""
             combined = _rewrite_code(part + literal + tail, ctx, folders)
             out.append(combined)
-            if i + 2 < len(parts):
+            # always true (re.split with one group gives an odd count, i is
+            # even), so its false branch can't be covered
+            if i + 2 < len(parts):  # pragma: no branch
                 parts[i + 2] = rest[len(tail) :]
             i += 2
             continue

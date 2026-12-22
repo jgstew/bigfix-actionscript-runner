@@ -2,7 +2,12 @@
 
 import pytest
 
-from bigfix_actionscript_runner.substitution import SubstitutionError, find_expressions, substitute
+from bigfix_actionscript_runner.substitution import (
+    SubstitutionError,
+    _scan,
+    find_expressions,
+    substitute,
+)
 
 
 def fake(answers):
@@ -85,3 +90,42 @@ def test_find_expressions_follows_the_same_rules():
 
 def test_find_expressions_ignores_an_unterminated_one():
     assert find_expressions("{a} {b") == ["a"]
+
+
+# -- characterization (#68): _scan, pinned before it moves upstream -----------
+
+
+@pytest.mark.parametrize(
+    ("line", "pieces"),
+    [
+        ("", []),
+        ("plain", [("text", "plain")]),
+        ("{a}", [("expr", "a")]),
+        ("x{ a }y", [("text", "x"), ("expr", "a"), ("text", "y")]),
+        ("{{", [("text", "{")]),
+        ("{{{a}", [("text", "{"), ("expr", "a")]),
+        ("{{a}}", [("text", "{a}}")]),
+        ("}", [("text", "}")]),
+        ("{}", [("expr", "")]),
+        # the expression ends at the first `}`: `}}` is no escape inside one
+        ("{a}}b}", [("expr", "a"), ("text", "}b}")]),
+        ('{x & "}"}', [("expr", 'x & "'), ("text", '"}')]),
+        # an opening `{` is never nested: the inner `{` is part of the expression
+        ("{a {b}", [("expr", "a {b")]),
+        ("pre {rest", [("text", "pre "), ("unterminated", "{rest")]),
+        ("{", [("unterminated", "{")]),
+        ("{{{", [("text", "{"), ("unterminated", "{")]),
+    ],
+)
+def test_scan_pieces(line, pieces):
+    assert list(_scan(line)) == pieces
+
+
+def test_scan_does_not_nest_and_finds_nothing_after_an_unterminated_brace():
+    assert list(_scan("{a} {b {c}")) == [("expr", "a"), ("text", " "), ("expr", "b {c")]
+    assert find_expressions("a {b") == []
+
+
+def test_an_unterminated_expression_fails_only_when_reached():
+    with pytest.raises(SubstitutionError, match=r"^unterminated relevance substitution: '\{b'$"):
+        substitute("{a} {b", fake({"a": ["1"]}))

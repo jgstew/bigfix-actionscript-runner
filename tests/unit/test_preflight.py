@@ -142,3 +142,80 @@ def test_unquoted_folder_create_is_a_warning(tmp_path):
     result = preflight(_script(tmp_path, "folder create /tmp/x\n"))
     assert result.errors == []
     assert "E525" in [i.code for i in result.warnings]
+
+
+# -- characterization (#68): _actionscript_checks, pinned before it stops ------
+# importing pre-commit-bigfix's hooks. Fakes stand in for the three hook
+# modules, with only the check_files slice the code calls.
+
+
+def fake_hooks(monkeypatch, findings):
+    """Install fake hook modules; `findings` maps module name -> issues."""
+    import sys
+    import types
+
+    calls = []
+    package = types.ModuleType("pre_commit_bigfix")
+    for name in (
+        "bes_actionscript_validate_script",
+        "bes_actionscript_lint_schclass",
+        "bes_actionscript_validate_prefetch",
+    ):
+        module = types.ModuleType(f"pre_commit_bigfix.{name}")
+
+        def check_files(paths, auto_fix, _name=name):
+            calls.append((_name, paths, auto_fix))
+            return [(paths[0], findings.get(_name, []), False)]
+
+        module.check_files = check_files  # type: ignore[attr-defined]
+        setattr(package, name, module)
+        monkeypatch.setitem(sys.modules, f"pre_commit_bigfix.{name}", module)
+    monkeypatch.setitem(sys.modules, "pre_commit_bigfix", package)
+    return calls
+
+
+def test_actionscript_checks_call_each_hook_once_without_auto_fix(tmp_path, monkeypatch):
+    from bigfix_actionscript_runner.preflight import PreflightResult, _actionscript_checks
+
+    calls = fake_hooks(monkeypatch, {})
+    path = tmp_path / "t.bes"
+    _actionscript_checks(path, PreflightResult())
+    assert calls == [
+        ("bes_actionscript_validate_script", [str(path)], False),
+        ("bes_actionscript_lint_schclass", [str(path)], False),
+        ("bes_actionscript_validate_prefetch", [str(path)], False),
+    ]
+
+
+def test_actionscript_check_codes_map_to_severities(tmp_path, monkeypatch):
+    from bigfix_actionscript_runner.preflight import (
+        NON_BLOCKING,
+        PRE_COMMIT_BIGFIX,
+        Issue,
+        PreflightResult,
+        _actionscript_checks,
+    )
+
+    assert sorted(NON_BLOCKING) == ["E304", "E401", "E402", "E404", "E525"]
+    fake_hooks(
+        monkeypatch,
+        {
+            "bes_actionscript_validate_script": [(3, "E101", "blocks"), (4, "W201", "warns")],
+            "bes_actionscript_lint_schclass": [(None, "e101", "lowercase e is not an E-code")],
+            "bes_actionscript_validate_prefetch": [(7, "E401", "no sha256"), (8, "X9", "other")],
+        },
+    )
+    result = PreflightResult()
+    _actionscript_checks(tmp_path / "t.bes", result)
+
+    def issue(severity, line, code, message):
+        return Issue(severity, line, code, message, "", PRE_COMMIT_BIGFIX)
+
+    assert result.errors == [issue("error", 3, "E101", "blocks")]
+    assert result.warnings == [
+        issue("warning", 4, "W201", "warns"),
+        issue("warning", None, "e101", "lowercase e is not an E-code"),
+        issue("warning", 7, "E401", "no sha256"),
+        issue("warning", 8, "X9", "other"),
+    ]
+    assert result.checked == 0  # only the relevance checks count

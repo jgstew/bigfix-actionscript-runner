@@ -62,5 +62,16 @@ jobs:
 
       # Tests needing a real qna, an SSH test machine, or the network are marked and
       # auto-skip here (see tests/conftest.py).
+      # Coverage on one leg: platform-specific branches differ per OS, and the
+      # floor (fail_under in pyproject.toml) is measured on this one.
       - name: Test
+        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12') }}
         run: uv run pytest -q -rs
+
+      - name: Test with coverage
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
+        run: uv run pytest -q -rs --cov --cov-report=term-missing
+
+      - name: Coverage summary
+        if: ${{ always() && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' }}
+        run: uv run coverage report --format=markdown --fail-under=0 >> "$GITHUB_STEP_SUMMARY"
