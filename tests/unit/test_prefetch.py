@@ -208,3 +208,107 @@ def test_tls_download_streams_to_the_file(tmp_path, monkeypatch):
     tls_download(URL, tmp_path / "out")
     assert (tmp_path / "out").read_bytes() == DATA
     assert seen["stream"] is True and "verify" not in seen  # certificates are checked
+
+
+# -- characterization (#68): pinned before this code moves upstream -----------
+
+SHA1_UPPER, SHA256_UPPER = SHA1.upper(), SHA256.upper()
+
+
+def test_parse_lowercases_hashes_in_either_form():
+    line = f"prefetch a.tgz sha1:{SHA1_UPPER} size:11 {URL} sha256:{SHA256_UPPER}"
+    assert parse_prefetch(line) == PrefetchItem("a.tgz", URL, 11, SHA1, SHA256)
+    block = f"ADD  PREFETCH   ITEM name=a.tgz sha1={SHA1_UPPER} size=11 url={URL}"
+    assert parse_prefetch(block) == PrefetchItem("a.tgz", URL, 11, SHA1, None)
+
+
+def test_parse_strips_the_line_and_matches_download_case_insensitively():
+    assert parse_prefetch("  DOWNLOAD NOW   https://x/f.zip  ") == PrefetchItem(
+        "f.zip", "https://x/f.zip", now=True
+    )
+
+
+def test_parse_quirks_of_the_download_pattern():
+    # a URL with no file name gets the name "download"
+    assert parse_prefetch("download https://x/") == PrefetchItem("download", "https://x/")
+    # `download as` with nothing after it reads "as" as the URL (pinned, not endorsed)
+    assert parse_prefetch("download as") == PrefetchItem("as", "as")
+    # no space after `download`: not a download line
+    assert parse_prefetch("downloadnow https://x/a") is None
+
+
+def test_parse_reports_why_bigfix_prefetch_refused_the_line():
+    with pytest.raises(PrefetchError, match=r"^invalid prefetch: (?s:.+): prefetch garbage$"):
+        parse_prefetch("prefetch garbage")
+
+
+def test_as_bigfix_prefetch_leaves_out_what_is_unknown():
+    assert PrefetchItem("a", URL).as_bigfix_prefetch() == {"file_name": "a", "download_url": URL}
+    assert PrefetchItem("a", URL, 0, None, SHA256).as_bigfix_prefetch() == {
+        "file_name": "a",
+        "download_url": URL,
+        "file_size": 0,
+        "file_sha256": SHA256,
+    }
+
+
+def test_auto_has_a_readable_repr():
+    assert repr(AUTO) == "AUTO"
+
+
+def test_a_hash_without_a_size_is_checked_against_the_downloaded_size(tmp_path):
+    item = PrefetchItem("a.tgz", URL, None, None, SHA256)
+    assert cached_copy(item, tmp_path / "cache", fake_downloader()).read_bytes() == DATA
+    with pytest.raises(
+        PrefetchError, match=r"^b\.tgz: .*does not match \(downloaded: file_size 11, "
+    ):
+        cached_copy(
+            PrefetchItem("b.tgz", URL, None, None, "0" * 64), tmp_path / "c2", fake_downloader()
+        )
+
+
+def test_a_damaged_cache_file_is_downloaded_again(tmp_path):
+    item = PrefetchItem("a.tgz", URL, 11, SHA1, SHA256)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / SHA256).write_bytes(b"tampered")
+    calls: list[str] = []
+    out = cached_copy(item, cache, fake_downloader(calls=calls))
+    assert out == cache / SHA256
+    assert out.read_bytes() == DATA
+    assert calls == [URL]
+
+
+def test_cached_copy_checks_the_name_before_touching_the_cache(tmp_path):
+    item = PrefetchItem("../evil", URL, 11, SHA1, SHA256)
+    with pytest.raises(PrefetchError, match="not a plain file name"):
+        cached_copy(item, tmp_path / "cache", fake_downloader())
+    assert not (tmp_path / "cache").exists()
+
+
+def test_tls_download_raises_on_an_http_error_before_writing(tmp_path, monkeypatch):
+    import requests
+
+    from bigfix_actionscript_runner.prefetch import tls_download
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            raise requests.HTTPError("404")
+
+    seen = {}
+
+    def get(url, **kw):
+        seen.update(kw)
+        return Response()
+
+    monkeypatch.setattr(requests, "get", get)
+    with pytest.raises(requests.HTTPError):
+        tls_download(URL, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    assert seen == {"stream": True, "timeout": 60}

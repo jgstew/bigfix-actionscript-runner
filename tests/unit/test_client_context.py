@@ -408,3 +408,103 @@ def test_a_restart_name_matches_as_written_or_decoded():
     asked = ctx(running=True, restart_pending=True, restart_names=("a%20b",))
     assert text('pending restart "a%20b"', asked) == "true"
     assert text('pending restart "a b"', ctx(running=True, restart_names=("a b",))) == "true"
+
+
+# -- characterization (#68): pinned before this code moves upstream -----------
+
+
+def test_relevance_string_escapes_only_percent_and_quote():
+    from bigfix_actionscript_runner.client_context import relevance_string
+
+    assert relevance_string("") == '""'
+    assert relevance_string('100% "x"') == '"100%25 %22x%22"'
+    assert relevance_string("%22") == '"%2522"'
+    # control characters and non-ASCII pass through as they are (not %xx-escaped)
+    assert relevance_string("a\nb\tc\x00\x1f\x7fé") == '"a\nb\tc\x00\x1f\x7fé"'
+
+
+def test_a_literal_name_is_tried_as_written_then_utf8_decoded():
+    """%xx escapes are decoded with urllib.parse.unquote: UTF-8, so a lone
+    byte that isn't UTF-8 becomes U+FFFD rather than one Latin-1 character."""
+    assert text('parameter "a%20b"', ctx(parameters={"a b": "v"})) == '"v"'
+    assert text('parameter "a%20b"', ctx(parameters={"a%20b": "raw"})) == '"raw"'
+    both = ctx(parameters={"a%20b": "raw", "a b": "decoded"})
+    assert text('parameter "a%20b"', both) == '"raw"'  # as written wins
+    assert text('parameter "%C3%A9"', ctx(parameters={"é": "u"})) == '"u"'
+    assert text('parameter "%E9"', ctx(parameters={"é": "l"})) == 'parameter "%E9"'
+    assert text('parameter "%E9"', ctx(parameters={"\ufffd": "r"})) == '"r"'
+
+
+def test_download_names_are_utf8_decoded_too():
+    assert text('download path "%C3%A9"', ctx(download_folder="/d")) == '"/d/é"'
+    assert text('download path "%E9"', ctx(download_folder="/d")) == '"/d/\ufffd"'
+
+
+def test_an_unset_parameter_of_the_running_action_is_reported_once():
+    result = simulate('parameter "zz" of action', ctx())
+    assert result.text == 'parameter "zz" of action'
+    assert [u.reason for u in result.unresolved] == [
+        "the parameter is not set (a client fails on it too)"
+    ]
+
+
+def test_a_parameter_named_by_an_expression():
+    assert text('parameter (parameter "archive")', ctx(parameters={"archive": "n", "n": "v"})) == (
+        '"v"'
+    )
+    result = simulate('parameter ("a" & "b")', ctx())
+    assert result.text == 'parameter ("a" & "b")'
+    assert [u.text for u in result.unresolved] == ['parameter ("a" & "b")']
+
+
+def test_download_path_and_file_without_a_name():
+    for expr in ("download path", "download file"):
+        result = simulate(expr, ctx())
+        assert result.text == expr
+        assert [u.reason for u in result.unresolved] == [
+            "no download folder or file name to simulate it with"
+        ]
+
+
+def test_a_pending_restart_named_by_a_parameter():
+    asked = ctx(running=True, parameters={"n": "kb123"}, restart_names=("kb123",))
+    assert text('pending restart (parameter "n")', asked) == "true"
+    assert text('pending restart (parameter "n")', ctx(running=True, parameters={"n": "x"})) == (
+        "false"
+    )
+
+
+def test_a_pending_restart_name_that_needs_evaluating_is_unresolved():
+    result = simulate('pending restart ("kb" & "123")', ctx(running=True))
+    assert result.text == 'pending restart ("kb" & "123")'
+    assert [u.reason for u in result.unresolved] == [
+        "no restart name to look up without evaluating"
+    ]
+    unset = simulate('pending restart (parameter "missing")', ctx(running=True))
+    assert [u.text for u in unset.unresolved] == [
+        'pending restart (parameter "missing")',
+        '(parameter "missing")',  # the index node, parentheses included
+    ]
+
+
+def test_a_pending_restart_literal_is_decoded_like_a_parameter_name():
+    asked = ctx(running=True, restart_names=("kb 1",))
+    assert text('pending restart "kb%201"', asked) == "true"
+
+
+def test_simulate_without_an_expression_or_with_a_parse_error():
+    empty = simulate("", ctx())
+    assert (empty.text, empty.replaced, empty.unresolved) == ("", (), ())
+    assert empty.parse_error
+    broken = simulate('parameter "temp" &', ctx())
+    assert broken.text == 'parameter "temp" &'
+    assert broken.parse_error and not broken.replaced
+
+
+def test_simulate_reports_replacements_in_order():
+    result = simulate('parameter "archive" & parameter "temp"', ctx())
+    assert result.text == '"yr.tar.gz" & "/sb/tmp"'
+    assert [(r.start, r.end, r.text) for r in result.replaced] == [
+        (0, 19, '"yr.tar.gz"'),
+        (22, 38, '"/sb/tmp"'),
+    ]

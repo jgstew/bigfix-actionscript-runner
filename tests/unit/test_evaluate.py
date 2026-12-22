@@ -629,3 +629,10 @@ def test_a_relevance_error_after_the_switch_is_just_the_expressions():
     with pytest.raises(SubstitutionError) as e:
         ev("x")
     assert "not defined" in str(e.value) and "after the installed qna" not in str(e.value)
+
+
+def test_local_platform_skips_lines_without_an_equals_sign(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
+    path = tmp_path / "os-release"
+    path.write_text("# a comment\n\nID = 'debian' \n")
+    assert local_platform(str(path)) == "debian"
