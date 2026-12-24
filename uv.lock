@@ -213,7 +213,7 @@ wheels = [
 
 [[package]]
 name = "bigfix-remote-client-relevance"
-version = "1.13.2"
+version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asyncssh", marker = "sys_platform != 'android' and sys_platform != 'ios'" },
@@ -228,9 +228,9 @@ dependencies = [
     { name = "typer" },
     { name = "zstandard", marker = "python_full_version < '3.14' and sys_platform != 'android' and sys_platform != 'ios'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/82/ff/72a57a8549717d46ac41cc39a0eb2d6a9c8bf8a019dc88d851cb73a46257/bigfix_remote_client_relevance-1.13.2.tar.gz", hash = "sha256:67c3c8c73d84dde6721713cea46bded96a66aecd7999c323643f861811a52022", size = 620391, upload-time = "2026-11-02T01:05:03.973Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/58/96/4811d0124dbb7ccf45751a314bd3384d654b756d90556e9668012f350fed/bigfix_remote_client_relevance-1.14.0.tar.gz", hash = "sha256:e483ad1239c547e0f14556273523e5e68d30e94e586b593c5381a404a36c1361", size = 623696, upload-time = "2026-12-14T16:40:36.481Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/6a/63d88db66f66416b22454eb51c9cf74286fc0dbd6f96fa559d7efd2eb9b7/bigfix_remote_client_relevance-1.13.2-py3-none-any.whl", hash = "sha256:3e68710b777b9a0e4e8b51dfa222df358e4ec3d86e7c6816ef50aea5a169e3cb", size = 192082, upload-time = "2026-11-02T01:05:02.725Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/b5/747e78d1f2fdaba3323c3d4e47bba7899481097d48c76ee4ba83134e7832/bigfix_remote_client_relevance-1.14.0-py3-none-any.whl", hash = "sha256:3001e1735cbea5d125611df25474408ef3d4ff7736afd9899f05bd789c9cf0f6", size = 195173, upload-time = "2026-12-14T16:40:35.372Z" },
 ]
 
 [[package]]
